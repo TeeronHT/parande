@@ -1,18 +1,39 @@
 import Foundation
 
+private enum StoreError: LocalizedError {
+    case invalidLibrary, invalidFolder, duplicateFolder, emptyFolderName, invalidPurge, unexpectedBackup
+    var errorDescription: String? {
+        switch self {
+        case .invalidLibrary: return "The notes library is invalid or uses an unsupported format."
+        case .invalidFolder: return "That folder no longer exists."
+        case .duplicateFolder: return "A folder with that name already exists."
+        case .emptyFolderName: return "Enter a folder name."
+        case .invalidPurge: return "Only notes already in Trash can be permanently deleted."
+        case .unexpectedBackup: return "An unrecognized backup was found. Permanent deletion was stopped; the notes remain in Trash."
+        }
+    }
+}
+
 final class NoteStore {
-    private var library: [Note]
+    private var library: NoteLibrary
     let fileURL: URL
     private let backupDirectory: URL
 
     var notes: [Note] {
-        library.filter { $0.deletedAt == nil }.sorted { $0.modifiedAt > $1.modifiedAt }
+        library.notes.filter { $0.deletedAt == nil }.sorted {
+            if $0.modifiedAt == $1.modifiedAt { return $0.id.uuidString < $1.id.uuidString }
+            return $0.modifiedAt > $1.modifiedAt
+        }
     }
 
     var trashedNotes: [Note] {
-        library.filter { $0.deletedAt != nil }.sorted {
+        library.notes.filter { $0.deletedAt != nil }.sorted {
             ($0.deletedAt ?? .distantPast) > ($1.deletedAt ?? .distantPast)
         }
+    }
+
+    var folders: [Folder] {
+        library.folders.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     init(directory: URL? = nil) throws {
@@ -20,67 +41,189 @@ final class NoteStore {
         if let directory = directory {
             folder = directory
         } else {
-            let support = try FileManager.default.url(
-                for: .applicationSupportDirectory, in: .userDomainMask,
-                appropriateFor: nil, create: true
-            )
+            let support = try FileManager.default.url(for: .applicationSupportDirectory,
+                in: .userDomainMask, appropriateFor: nil, create: true)
             folder = support.appendingPathComponent("Yadegar", isDirectory: true)
         }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         fileURL = folder.appendingPathComponent("notes.json")
         backupDirectory = folder.appendingPathComponent("Backups", isDirectory: true)
         if FileManager.default.fileExists(atPath: fileURL.path) {
-            // Never replace an unreadable or corrupt library with an empty one.
-            library = try JSONDecoder().decode([Note].self, from: Data(contentsOf: fileURL))
+            let data = try Data(contentsOf: fileURL)
+            library = try Self.decodeLibrary(data)
         } else {
-            library = []
+            library = NoteLibrary()
         }
         if notes.isEmpty {
-            library.insert(Note(), at: 0)
+            library.notes.insert(Note(), at: 0)
             try save()
         }
     }
 
+    private static func decodeLibrary(_ data: Data) throws -> NoteLibrary {
+        let decoder = JSONDecoder()
+        let decoded: NoteLibrary
+        if let oldNotes = try? decoder.decode([Note].self, from: data) {
+            decoded = NoteLibrary(notes: oldNotes)
+        } else {
+            decoded = try decoder.decode(NoteLibrary.self, from: data)
+        }
+        let folderIDs = Set(decoded.folders.map(\.id))
+        guard decoded.version == 1, folderIDs.count == decoded.folders.count,
+              Set(decoded.notes.map(\.id)).count == decoded.notes.count,
+              decoded.notes.allSatisfy({ note in
+                  (note.folderID.map { folderIDs.contains($0) } ?? true) &&
+                  Note.validStyles(note.styles ?? [], in: note.text)
+              }) else { throw StoreError.invalidLibrary }
+        return decoded
+    }
+
+    private static func encodeLibrary(_ value: NoteLibrary) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(value)
+    }
+
     @discardableResult
-    func createNote() -> UUID {
-        let note = Note()
-        library.insert(note, at: 0)
+    func createNote(folderID: UUID? = nil) -> UUID {
+        let validFolder = folderID.flatMap { id in library.folders.contains { $0.id == id } ? id : nil }
+        let note = Note(folderID: validFolder)
+        library.notes.insert(note, at: 0)
         return note.id
     }
 
-    func update(id: UUID, text: String) {
-        guard let index = library.firstIndex(where: { $0.id == id && $0.deletedAt == nil }),
-              library[index].text != text else { return }
-        library[index].text = text
-        library[index].modifiedAt = Date()
+    func update(id: UUID, text: String, styles: [TextStyleRun] = []) throws {
+        let normalized = styles.filter { !$0.isPlain }
+        guard Note.validStyles(normalized, in: text) else { throw StoreError.invalidLibrary }
+        guard let index = library.notes.firstIndex(where: { $0.id == id && $0.deletedAt == nil }),
+              library.notes[index].text != text || (library.notes[index].styles ?? []) != normalized else { return }
+        library.notes[index].text = text
+        library.notes[index].styles = normalized.isEmpty ? nil : normalized
+        library.notes[index].modifiedAt = Date()
+    }
+
+    private func transaction(_ change: () -> Void) throws {
+        try save()
+        let previous = library
+        change()
+        do { try save() } catch { library = previous; throw error }
+    }
+
+    func renameNote(id: UUID, title: String) throws {
+        guard let index = library.notes.firstIndex(where: { $0.id == id && $0.deletedAt == nil }) else { return }
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value: String? = clean.isEmpty ? nil : clean
+        guard library.notes[index].customTitle != value else { return }
+        try transaction {
+            library.notes[index].customTitle = value
+            library.notes[index].modifiedAt = Date()
+        }
+    }
+
+    private func folderName(_ name: String, excluding id: UUID? = nil) throws -> String {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { throw StoreError.emptyFolderName }
+        guard !library.folders.contains(where: {
+            $0.id != id && $0.name.localizedCaseInsensitiveCompare(clean) == .orderedSame
+        }) else { throw StoreError.duplicateFolder }
+        return clean
+    }
+
+    @discardableResult
+    func createFolder(name: String) throws -> UUID {
+        let folder = Folder(name: try folderName(name))
+        try transaction { library.folders.append(folder) }
+        return folder.id
+    }
+
+    func renameFolder(id: UUID, name: String) throws {
+        guard let index = library.folders.firstIndex(where: { $0.id == id }) else { throw StoreError.invalidFolder }
+        let clean = try folderName(name, excluding: id)
+        guard library.folders[index].name != clean else { return }
+        try transaction { library.folders[index].name = clean }
+    }
+
+    func moveNote(id: UUID, to folderID: UUID?) throws {
+        if let folderID = folderID, !library.folders.contains(where: { $0.id == folderID }) {
+            throw StoreError.invalidFolder
+        }
+        guard let index = library.notes.firstIndex(where: { $0.id == id && $0.deletedAt == nil }),
+              library.notes[index].folderID != folderID else { return }
+        try transaction {
+            library.notes[index].folderID = folderID
+            library.notes[index].modifiedAt = Date()
+        }
     }
 
     func moveToTrash(id: UUID) throws {
-        guard let index = library.firstIndex(where: { $0.id == id && $0.deletedAt == nil }) else { return }
-        try save()
-        let previous = library
-        library[index].deletedAt = Date()
-        if notes.isEmpty { library.insert(Note(), at: 0) }
-        do { try save() } catch { library = previous; throw error }
+        guard let index = library.notes.firstIndex(where: { $0.id == id && $0.deletedAt == nil }) else { return }
+        try transaction {
+            library.notes[index].deletedAt = Date()
+            if notes.isEmpty { library.notes.insert(Note(), at: 0) }
+        }
     }
 
     func restore(id: UUID) throws {
-        guard let index = library.firstIndex(where: { $0.id == id && $0.deletedAt != nil }) else { return }
-        try save()
-        let previous = library
-        library[index].deletedAt = nil
-        do { try save() } catch { library = previous; throw error }
+        guard let index = library.notes.firstIndex(where: { $0.id == id && $0.deletedAt != nil }) else { return }
+        try transaction {
+            library.notes[index].deletedAt = nil
+            library.notes[index].modifiedAt = Date()
+        }
+    }
+
+    // Logical erasure, not physical SSD sanitization. Redact historical
+    // snapshots first and commit the live library last. A failed/interrupted
+    // operation leaves the targeted notes in Trash and is safe to retry.
+    // The current single-process, synchronous storage model serializes this
+    // operation with all other saves. Never call save() to commit the purge:
+    // its legacy daily backup policy could resurrect the deleted data.
+    func purgeTrash(ids: Set<UUID>) throws {
+        guard !ids.isEmpty else { return }
+        guard ids.isSubset(of: Set(trashedNotes.map(\.id))) else { throw StoreError.invalidPurge }
+        var next = library
+        next.notes.removeAll { ids.contains($0.id) }
+        let nextData = try Self.encodeLibrary(next)
+        let fm = FileManager.default
+        var backups: [URL] = []
+        if fm.fileExists(atPath: backupDirectory.path) {
+            let dirInfo = try backupDirectory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard dirInfo.isDirectory == true, dirInfo.isSymbolicLink != true else { throw StoreError.unexpectedBackup }
+            backups = try fm.contentsOfDirectory(at: backupDirectory,
+                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                .filter { $0.lastPathComponent != ".DS_Store" }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        }
+        // Preflight every backup before making any changes. Fail closed if a
+        // backup cannot be understood (including future storage formats).
+        for url in backups {
+            let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard info.isRegularFile == true, info.isSymbolicLink != true,
+                  url.pathExtension == "json", url.lastPathComponent.hasPrefix("notes-") else {
+                throw StoreError.unexpectedBackup
+            }
+            _ = try Self.decodeLibrary(Data(contentsOf: url))
+        }
+        // Process one snapshot at a time to bound temporary memory usage.
+        for url in backups {
+            var snapshot = try Self.decodeLibrary(Data(contentsOf: url))
+            let count = snapshot.notes.count
+            snapshot.notes.removeAll { ids.contains($0.id) }
+            if snapshot.notes.count != count {
+                try Self.encodeLibrary(snapshot).write(to: url, options: .atomic)
+            }
+        }
+        // Only publish the live library after all managed historical copies
+        // have been redacted. No backup of the old live state is made here.
+        try nextData.write(to: fileURL, options: .atomic)
+        library = next
     }
 
     func save() throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let data = try encoder.encode(library)
+        let data = try Self.encodeLibrary(library)
         if FileManager.default.fileExists(atPath: fileURL.path) {
             let previous = try Data(contentsOf: fileURL)
             guard previous != data else { return }
-            // One snapshot of the last saved library before the first change each day.
-            // Do not overwrite an existing snapshot or silently proceed if backup fails.
+            // Existing daily backup policy remains until the storage milestone.
             let formatter = DateFormatter()
             formatter.calendar = Calendar(identifier: .gregorian)
             formatter.locale = Locale(identifier: "en_US_POSIX")

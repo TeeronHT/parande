@@ -54,12 +54,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appItem.submenu = appMenu
         menu.addItem(appItem)
 
+        func add(_ title: String, to submenu: NSMenu, action: Selector, key: String = "", shift: Bool = false) {
+            let item = submenu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.target = controller
+            if shift { item.keyEquivalentModifierMask = [.command, .shift] }
+        }
         let fileItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
-        let newItem = fileMenu.addItem(withTitle: "New Note", action: #selector(MainWindow.newNote(_:)), keyEquivalent: "n")
-        newItem.target = controller
-        let saveItem = fileMenu.addItem(withTitle: "Save", action: #selector(MainWindow.saveAction(_:)), keyEquivalent: "s")
-        saveItem.target = controller
+        add("New Note", to: fileMenu, action: #selector(MainWindow.newNote(_:)), key: "n")
+        add("New Folder…", to: fileMenu, action: #selector(MainWindow.newFolder(_:)), key: "n", shift: true)
+        add("Save", to: fileMenu, action: #selector(MainWindow.saveAction(_:)), key: "s")
+        fileMenu.addItem(.separator())
+        add("Rename Note…", to: fileMenu, action: #selector(MainWindow.renameNote(_:)), key: "r", shift: true)
+        add("Rename Folder…", to: fileMenu, action: #selector(MainWindow.renameFolder(_:)))
+        add("Move Note…", to: fileMenu, action: #selector(MainWindow.moveNote(_:)), key: "m", shift: true)
+        add("Move Note to Trash", to: fileMenu, action: #selector(MainWindow.changeTrashState(_:)))
+        add("Delete Permanently…", to: fileMenu, action: #selector(MainWindow.deletePermanently(_:)))
+        add("Empty Trash…", to: fileMenu, action: #selector(MainWindow.emptyTrash(_:)))
         fileItem.submenu = fileMenu
         menu.addItem(fileItem)
 
@@ -73,8 +84,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                      ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
             editMenu.addItem(withTitle: title, action: Selector(action), keyEquivalent: key)
         }
+        editMenu.addItem(.separator())
+        add("Find Notes", to: editMenu, action: #selector(MainWindow.findNotes(_:)), key: "f")
         editItem.submenu = editMenu
         menu.addItem(editItem)
+        let formatItem = NSMenuItem()
+        let formatMenu = NSMenu(title: "Format")
+        add("Bold", to: formatMenu, action: #selector(MainWindow.boldText(_:)), key: "b")
+        add("Italic", to: formatMenu, action: #selector(MainWindow.italicText(_:)), key: "i")
+        add("Underline", to: formatMenu, action: #selector(MainWindow.underlineText(_:)), key: "u")
+        formatMenu.addItem(.separator())
+        add("Larger Text", to: formatMenu, action: #selector(MainWindow.largerText(_:)), key: "+")
+        add("Smaller Text", to: formatMenu, action: #selector(MainWindow.smallerText(_:)), key: "-")
+        formatItem.submenu = formatMenu
+        menu.addItem(formatItem)
+        let viewItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "View")
+        add("Toggle Writing Focus", to: viewMenu, action: #selector(MainWindow.toggleFocus(_:)), key: "f", shift: true)
+        viewMenu.addItem(.separator())
+        let themeItem = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
+        themeItem.submenu = controller.makeThemeMenu()
+        viewMenu.addItem(themeItem)
+        viewItem.submenu = viewMenu
+        menu.addItem(viewItem)
         NSApp.mainMenu = menu
     }
 }
