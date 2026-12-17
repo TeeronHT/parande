@@ -189,7 +189,7 @@ struct NoteStoreTests {
         precondition(!cleaned.notes.contains { $0.id == nestedNote })
         precondition(cleaned.folders.first(where: { $0.id == grandchildID })?.parentID == childID)
         let valid = try JSONDecoder().decode(NoteLibrary.self, from: Data(contentsOf: nestedFile))
-        precondition(valid.version == 2)
+        precondition(valid.version == 3)
         for badParent in [grandchildID, UUID()] {
             var malformed = valid
             malformed.folders[malformed.folders.firstIndex { $0.id == childID }!].parentID = badParent
@@ -202,6 +202,45 @@ struct NoteStoreTests {
             let unchanged = try Data(contentsOf: nestedFile)
             precondition(unchanged == invalid)
         }
+        // Distinct document kinds: old notes remain rich; code content is exact
+        // UTF-8 text, with explicit names and no stored styling.
+        let dualDir = folder.appendingPathComponent("dual")
+        var dual = try NoteStore(directory: dualDir)
+        let originalNote = dual.notes[0].id
+        try dual.update(id: originalNote, text: "فارسی", styles: [TextStyleRun(location: 0, length: 1, bold: true)])
+        let codeID = try dual.createTextFile(name: "script.py", text: "a = 1\r\n    # فارسی\n")
+        let exact = "e\u{301}\r\n\tprint(1)\n"
+        try dual.update(id: codeID, text: exact, styles: [TextStyleRun(location: 0, length: 1, bold: true)])
+        try dual.save()
+        dual = try NoteStore(directory: dualDir)
+        let plain = dual.notes.first { $0.id == codeID }!
+        precondition(plain.documentKind == .plainText && plain.title == "script.py" && plain.styles == nil)
+        precondition(plain.text.utf8.elementsEqual(exact.utf8))
+        precondition(dual.notes.first { $0.id == originalNote }?.documentKind == .note)
+        precondition(dual.notes.first { $0.id == originalNote }?.styles?.first?.bold == true)
+        let composed = "é\r\n\tprint(1)\n"
+        try dual.update(id: codeID, text: composed)
+        try dual.save()
+        dual = try NoteStore(directory: dualDir)
+        precondition(dual.notes.first { $0.id == codeID }!.text.utf8.elementsEqual(composed.utf8))
+        for name in ["", "../script.py", "SCRIPT.PY"] {
+            do { _ = try dual.createTextFile(name: name); fatalError("Invalid or duplicate name accepted") } catch { }
+        }
+        try dual.renameNote(id: codeID, title: "main.py")
+        let codeFolder = try dual.createFolder(name: "Code")
+        try dual.moveNote(id: codeID, to: codeFolder)
+        try dual.moveToTrash(id: codeID)
+        try dual.restore(id: codeID)
+        precondition(dual.notes.first { $0.id == codeID }?.title == "main.py")
+        precondition(dual.notes.first { $0.id == codeID }?.folderID == codeFolder)
+        let codeHistory = dualDir.appendingPathComponent("Backups/notes-2000-01-01.json")
+        try Data(contentsOf: dual.fileURL).write(to: codeHistory)
+        try dual.moveToTrash(id: codeID)
+        try dual.purgeTrash(ids: [codeID])
+        let cleanHistory = try JSONDecoder().decode(NoteLibrary.self, from: Data(contentsOf: codeHistory))
+        precondition(!cleanHistory.notes.contains { $0.id == codeID })
+        precondition(cleanHistory.notes.contains { $0.id == originalNote })
+        print("Document-kind tests passed")
         // A future schema must never be opened or overwritten by this version.
         var unsupported = try JSONDecoder().decode(NoteLibrary.self, from: Data(contentsOf: file))
         unsupported.version = 99

@@ -24,6 +24,10 @@ struct Folder: Codable, Identifiable, Equatable {
     }
 }
 
+enum DocumentKind: String, Codable {
+    case note, plainText
+}
+
 struct Note: Codable, Identifiable, Equatable {
     let id: UUID
     var text: String
@@ -33,6 +37,9 @@ struct Note: Codable, Identifiable, Equatable {
     var customTitle: String? = nil
     var folderID: UUID? = nil
     var styles: [TextStyleRun]? = nil
+    // Absent in older libraries: always interpret as a rich note.
+    var kind: DocumentKind? = nil
+    var documentKind: DocumentKind { kind ?? .note }
 
     init(text: String = "", folderID: UUID? = nil) {
         id = UUID()
@@ -43,6 +50,7 @@ struct Note: Codable, Identifiable, Equatable {
     }
 
     var title: String {
+        if documentKind == .plainText { return customTitle ?? "Untitled.txt" }
         if let customTitle = customTitle { return customTitle }
         let firstLine = text.split(whereSeparator: { $0.isNewline })
             .lazy.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }

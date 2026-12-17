@@ -1,7 +1,7 @@
 import Foundation
 
 private enum StoreError: LocalizedError {
-    case invalidLibrary, invalidFolder, duplicateFolder, emptyFolderName, invalidPurge, unexpectedBackup
+    case invalidLibrary, invalidFolder, duplicateFolder, emptyFolderName, invalidPurge, unexpectedBackup, invalidFilename, duplicateFilename
     var errorDescription: String? {
         switch self {
         case .invalidLibrary: return "The notes library is invalid or uses an unsupported format."
@@ -9,6 +9,8 @@ private enum StoreError: LocalizedError {
         case .duplicateFolder: return "A folder with that name already exists."
         case .emptyFolderName: return "Enter a folder name."
         case .invalidPurge: return "Only notes already in Trash can be permanently deleted."
+        case .invalidFilename: return "Enter a filename without slashes or control characters."
+        case .duplicateFilename: return "A text file with that name already exists in this folder."
         case .unexpectedBackup: return "An unrecognized backup was found. Permanent deletion was stopped; the notes remain in Trash."
         }
     }
@@ -61,7 +63,7 @@ final class NoteStore {
             library = NoteLibrary()
         }
         let beforeMigration = library
-        library.version = 2
+        library.version = 3
         if library.defaultFolderID == nil {
             if let existing = library.folders.first(where: { $0.parentID == nil && $0.name.localizedCaseInsensitiveCompare("Notes") == .orderedSame }) {
                 library.defaultFolderID = existing.id
@@ -87,13 +89,15 @@ final class NoteStore {
             decoded = try decoder.decode(NoteLibrary.self, from: data)
         }
         let folderIDs = Set(decoded.folders.map(\.id))
-        guard [1, 2].contains(decoded.version), folderIDs.count == decoded.folders.count,
+        guard [1, 2, 3].contains(decoded.version), folderIDs.count == decoded.folders.count,
               Set(decoded.notes.map(\.id)).count == decoded.notes.count,
               (decoded.defaultFolderID.map { id in decoded.folders.contains { $0.id == id && $0.parentID == nil } } ?? true),
               validHierarchy(decoded.folders),
               decoded.notes.allSatisfy({ note in
                   (note.folderID.map { folderIDs.contains($0) } ?? true) &&
-                  Note.validStyles(note.styles ?? [], in: note.text)
+                  Note.validStyles(note.styles ?? [], in: note.text) &&
+                  (note.documentKind != .plainText || (decoded.version == 3 &&
+                      (note.styles ?? []).isEmpty && note.customTitle.map(validFilename) == true))
               }) else { throw StoreError.invalidLibrary }
         return decoded
     }
@@ -139,11 +143,37 @@ final class NoteStore {
         return note.id
     }
 
+    private static func validFilename(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") &&
+            !name.contains("\\") && name.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
+    private func filename(_ proposed: String, folderID: UUID, excluding id: UUID? = nil) throws -> String {
+        let clean = proposed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.validFilename(clean) else { throw StoreError.invalidFilename }
+        guard !library.notes.contains(where: {
+            $0.id != id && $0.deletedAt == nil && $0.folderID == folderID &&
+            $0.documentKind == .plainText && $0.title.localizedCaseInsensitiveCompare(clean) == .orderedSame
+        }) else { throw StoreError.duplicateFilename }
+        return clean
+    }
+
+    @discardableResult
+    func createTextFile(name: String, text: String = "", folderID: UUID? = nil) throws -> UUID {
+        let destination = folderID ?? defaultFolderID
+        guard library.folders.contains(where: { $0.id == destination }) else { throw StoreError.invalidFolder }
+        var file = Note(text: text, folderID: destination)
+        file.kind = .plainText
+        file.customTitle = try filename(name, folderID: destination)
+        try transaction { library.notes.insert(file, at: 0) }
+        return file.id
+    }
+
     func update(id: UUID, text: String, styles: [TextStyleRun] = []) throws {
-        let normalized = styles.filter { !$0.isPlain }
+        guard let index = library.notes.firstIndex(where: { $0.id == id && $0.deletedAt == nil }) else { return }
+        let normalized = library.notes[index].documentKind == .plainText ? [] : styles.filter { !$0.isPlain }
         guard Note.validStyles(normalized, in: text) else { throw StoreError.invalidLibrary }
-        guard let index = library.notes.firstIndex(where: { $0.id == id && $0.deletedAt == nil }),
-              library.notes[index].text != text || (library.notes[index].styles ?? []) != normalized else { return }
+        guard !library.notes[index].text.utf8.elementsEqual(text.utf8) || (library.notes[index].styles ?? []) != normalized else { return }
         library.notes[index].text = text
         library.notes[index].styles = normalized.isEmpty ? nil : normalized
         library.notes[index].modifiedAt = Date()
@@ -159,7 +189,10 @@ final class NoteStore {
     func renameNote(id: UUID, title: String) throws {
         guard let index = library.notes.firstIndex(where: { $0.id == id && $0.deletedAt == nil }) else { return }
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let value: String? = clean.isEmpty ? nil : clean
+        let value: String?
+        if library.notes[index].documentKind == .plainText {
+            value = try filename(title, folderID: library.notes[index].folderID ?? defaultFolderID, excluding: id)
+        } else { value = clean.isEmpty ? nil : clean }
         guard library.notes[index].customTitle != value else { return }
         try transaction {
             library.notes[index].customTitle = value
@@ -200,6 +233,9 @@ final class NoteStore {
         }
         guard let index = library.notes.firstIndex(where: { $0.id == id && $0.deletedAt == nil }),
               library.notes[index].folderID != folderID else { return }
+        if library.notes[index].documentKind == .plainText {
+            _ = try filename(library.notes[index].title, folderID: folderID, excluding: id)
+        }
         try transaction {
             library.notes[index].folderID = folderID
             library.notes[index].modifiedAt = Date()
@@ -216,6 +252,9 @@ final class NoteStore {
 
     func restore(id: UUID) throws {
         guard let index = library.notes.firstIndex(where: { $0.id == id && $0.deletedAt != nil }) else { return }
+        if library.notes[index].documentKind == .plainText {
+            _ = try filename(library.notes[index].title, folderID: library.notes[index].folderID ?? defaultFolderID, excluding: id)
+        }
         try transaction {
             library.notes[index].deletedAt = nil
             library.notes[index].modifiedAt = Date()

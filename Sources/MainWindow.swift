@@ -83,12 +83,12 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     private var theme = NotebookTheme.graphite
     private let themeKey = "notebookTheme"
     private var saveFailed = false
+    private var autosaveTimer: Timer?    
     private let sidebar = NSScrollView()
     private let writing = NSScrollView()
     private let gutter = LineNumberGutter()
     private let tabScroll = NSScrollView()
     private let tabDocument = NSView()
-    private let tabRule = NSView()
     private let statusBar = NSView()
     private let statusRule = NSView()
     private let workspaceLabel = NSTextField(labelWithString: "Local workspace")
@@ -96,10 +96,12 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     private var lineIndex = EditorLineIndex()
     private var openTabs: [UUID] = []
     private var tabSignature: [String] = []
-    private let tabHeight: CGFloat = 30
     private let statusHeight: CGFloat = 23
     private var lineNumbers = UserDefaults.standard.object(forKey: "editorLineNumbers") as? Bool ?? true
-    private var monospaced = UserDefaults.standard.object(forKey: "editorMonospaced") as? Bool ?? true
+    private var monospaced = UserDefaults.standard.object(forKey: "noteMonospaced") as? Bool ?? false
+    private var currentKind: DocumentKind = .note
+    private var isTextFile: Bool { currentKind == .plainText }
+    private let codeFontSize: CGFloat = 15
     private let vertical = NSView()
     private let status = NSTextField(labelWithString: "")
     private let focusButton = NSButton(title: "−", target: nil, action: nil)
@@ -111,6 +113,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     private var expanded: Set<Scope> = []
     private var rows: [ExplorerRow] = []
     private var noteTitles: [UUID: String] = [:]
+    private var noteKinds: [UUID: DocumentKind] = [:]
     private var showingTrash: Bool { scope == .trash }
     private var lastFolder: Scope?
     private var lastNoteID: UUID?
@@ -120,13 +123,17 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     private var fontSize: CGFloat = 16
     private let fontSizeKey = "editorFontSize"
     private let sidebarWidth: CGFloat = 290
-    private var navigationWidth: CGFloat { sidebarWidth + 1 }
+    private var navigationWidth: CGFloat { sidebarWidth + ruleWidth }
     private let toolbarHeight: CGFloat = 28
-    private let navigationBarHeight: CGFloat = 32
+    // The Explorer controls and tabs share one header and one bottom rule.
+    private let workspaceHeaderHeight: CGFloat = 30
+    private let collapsedHeaderWidth: CGFloat = 32
+    private let footerHeight: CGFloat = 30
+    private let ruleWidth: CGFloat = 1
     // Shared spacing for the explorer header, rows and Trash footer.
     private let edgeInset: CGFloat = 8
     private let controlGap: CGFloat = 6
-    private let headerControlHeight: CGFloat = 26
+    private let headerControlHeight: CGFloat = 24
     private let treeIndent: CGFloat = 16
     private var rowDepths: [Int] = []
     private enum Format { case bold, italic, underline }
@@ -173,7 +180,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 1000, height: 650))
         root.autoresizesSubviews = true
         window.contentView = root
-        let newButton = button("+", #selector(newNote(_:)), hint: "New note (⌘N)")
+        let newButton = button("+", #selector(showDocumentMenu(_:)), hint: "New note or text file")
         newButton.image = symbolImage("plus", size: 14, weight: .medium)
         newButton.imagePosition = newButton.image == nil ? .noImage : .imageOnly
         let smaller = button("A−", #selector(smallerText(_:)), hint: "Decrease text size")
@@ -186,17 +193,17 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         underline.attributedTitle = NSAttributedString(string: "U", attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue])
         formatButtons = [smaller, larger, bold, italic, underline]
         focusButton.target = self; focusButton.action = #selector(toggleFocus(_:))
-        focusButton.isBordered = false
+        style(focusButton)
         focusButton.font = .systemFont(ofSize: 15, weight: .semibold)
         focusButton.toolTip = "Hide folders and notes"
         focusButton.setAccessibilityLabel("Hide folders and notes")
         folderButton.target = self; folderButton.action = #selector(showFolderMenu(_:)); style(folderButton, hint: "New folder or subfolder")
         folderButton.title = "+"
-        folderButton.image = symbolImage("folder.badge.plus", size: 15)
+        folderButton.image = symbolImage("folder.badge.plus", size: 14)
         folderButton.imagePosition = folderButton.image == nil ? .noImage : .imageOnly
         folderButton.contentTintColor = .labelColor
         status.stringValue = "Saved"
-        status.font = .systemFont(ofSize: 12)
+        status.font = .systemFont(ofSize: 13)
         status.textColor = .secondaryLabelColor
         status.alignment = .right
         status.lineBreakMode = .byTruncatingTail
@@ -268,7 +275,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
         let height = root.bounds.height, width = root.bounds.width
         // A single add glyph, with the editing controls anchored to the right.
-        let buttonY = height - toolbarHeight + 2
+        let buttonY = height - toolbarHeight + (toolbarHeight - headerControlHeight) / 2
         newButton.frame = NSRect(x: edgeInset, y: buttonY, width: 24, height: 24)
         newButton.autoresizingMask = [.maxXMargin, .minYMargin]
         var rightEdge = width - edgeInset
@@ -277,8 +284,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             control.autoresizingMask = [.minXMargin, .minYMargin]
             rightEdge -= w + controlGap
         }
-        status.frame = NSRect(x: rightEdge - 164, y: height - toolbarHeight + 4, width: 158, height: 20)
-        status.autoresizingMask = [.minXMargin, .minYMargin]
+        status.autoresizingMask = []
         navigationBar.autoresizingMask = []
         navigationBackground.autoresizingMask = []
         for view in [folderButton, search, focusButton] as [NSView] {
@@ -291,7 +297,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             view.autoresizingMask = []
         }
         let views: [NSView] = [newButton as NSView] + formatButtons.map { $0 as NSView }
-            + [status, navigationBackground, sidebar, writing, gutter, tabScroll, tabRule, statusBar, statusRule, vertical, navigationBar, trashButton, emptyTrashButton, footerRule, headerRule, toolbarRule]
+            + [status, navigationBackground, sidebar, writing, gutter, tabScroll, statusBar, statusRule, vertical, navigationBar, trashButton, emptyTrashButton, footerRule, headerRule, toolbarRule]
         for view in views { view.translatesAutoresizingMaskIntoConstraints = true; root.addSubview(view) }
         layoutBody()
         table.frame = NSRect(origin: .zero, size: sidebar.contentSize)
@@ -301,56 +307,88 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     private func layoutBody() {
         guard let root = window.contentView else { return }
-        let bodyHeight = max(0, root.bounds.height - toolbarHeight)
-        let treeHeight = max(0, bodyHeight - navigationBarHeight)
+        let width = root.bounds.width
+        let toolbarBottom = root.bounds.height - toolbarHeight
+        let headerBottom = toolbarBottom - workspaceHeaderHeight - ruleWidth
+        let headerY = headerBottom + ruleWidth
         let bottom = statusHeight
-        let footer: CGFloat = 30
+        let footerTop = bottom + footerHeight
+        let controlY = (workspaceHeaderHeight - headerControlHeight) / 2
+        let headerWidth = focused ? collapsedHeaderWidth : sidebarWidth
+        let tabX = headerWidth + ruleWidth
+        let editorX: CGFloat = focused ? 0 : navigationWidth
+        let editorWidth = max(0, width - editorX)
+
         func place(_ view: NSView, _ rect: NSRect) {
-            if view.frame != rect { view.frame = rect }
+            if view.frame != rect {
+                view.frame = rect
+            }
         }
-        // The header belongs to the explorer, not to a second full-window toolbar.
-        // In focus mode only a small restore control remains above the editor.
-        let headerY = (navigationBarHeight - headerControlHeight) / 2
-        let folderWidth: CGFloat = 26
-        let toggleWidth: CGFloat = 26
-        let toggleX = sidebarWidth - edgeInset - toggleWidth
-        let searchX = edgeInset + folderWidth + controlGap
-        let searchWidth = toggleX - controlGap - searchX
-        place(toolbarRule, NSRect(x: 0, y: bodyHeight, width: root.bounds.width, height: 1))
-        place(headerRule, NSRect(x: 0, y: treeHeight, width: sidebarWidth, height: 1))
-        headerRule.isHidden = focused
-        place(navigationBackground, NSRect(x: 0, y: bottom, width: sidebarWidth, height: max(0, bodyHeight - bottom)))
+
+        let statusWidth: CGFloat = 158
+        let labelHeight = ceil(status.intrinsicContentSize.height)
+
+        let statusRight = formatButtons.first.map {
+            !$0.isHidden
+                ? $0.frame.minX - controlGap
+                : width - edgeInset
+        } ?? width - edgeInset
+
+        place(status, NSRect(
+            x: statusRight - statusWidth,
+            y: toolbarBottom + (toolbarHeight - labelHeight) / 2,
+            width: statusWidth,
+            height: labelHeight
+        ))
+
+        // Continuous horizontal rules are drawn once, across the whole window.
+        // Both headers occupy the exact same vertical interval, even in focus mode.
+        place(toolbarRule, NSRect(x: 0, y: toolbarBottom, width: width, height: ruleWidth))
+        place(headerRule, NSRect(x: 0, y: headerBottom, width: width, height: ruleWidth))
+        place(navigationBackground, NSRect(x: 0, y: bottom, width: sidebarWidth,
+                                          height: max(0, toolbarBottom - bottom)))
         navigationBackground.isHidden = focused
-        place(navigationBar, NSRect(x: 0, y: treeHeight,
-                                    width: focused ? root.bounds.width : sidebarWidth,
-                                    height: navigationBarHeight))
-        paint(navigationBar, focused ? theme.palette.paper : theme.palette.navigation)
-        place(folderButton, NSRect(x: edgeInset, y: headerY, width: folderWidth, height: headerControlHeight))
-        place(search, NSRect(x: searchX, y: headerY, width: searchWidth, height: headerControlHeight))
-        place(focusButton, NSRect(x: focused ? edgeInset : toggleX, y: headerY,
-                                  width: toggleWidth, height: headerControlHeight))
-        place(sidebar, NSRect(x: 0, y: bottom + footer, width: sidebarWidth, height: max(0, treeHeight - bottom - footer)))
-        place(vertical, NSRect(x: sidebarWidth, y: bottom, width: 1, height: max(0, bodyHeight - bottom)))
-        let x: CGFloat = focused ? 0 : navigationWidth
-        let top = focused ? treeHeight : bodyHeight
-        let tabY = max(bottom, top - tabHeight)
-        let editorWidth = max(0, root.bounds.width - x)
-        let gutterWidth: CGFloat = lineNumbers && selectedID != nil ? max(44, CGFloat(String(lineIndex.starts.count).count) * 10 + 18) : 0
-        place(tabScroll, NSRect(x: x, y: tabY, width: editorWidth, height: tabHeight))
-        place(tabRule, NSRect(x: x, y: tabY, width: editorWidth, height: 1))
-        place(gutter, NSRect(x: x, y: bottom, width: gutterWidth, height: max(0, tabY - bottom)))
+        place(navigationBar, NSRect(x: 0, y: headerY, width: headerWidth, height: workspaceHeaderHeight))
+        paint(navigationBar, theme.palette.navigation)
+        let controlWidth: CGFloat = 24
+        let toggleX = sidebarWidth - edgeInset - controlWidth
+        let searchX = edgeInset + controlWidth + controlGap
+        let searchWidth = max(0, toggleX - controlGap - searchX)
+        place(folderButton, NSRect(x: edgeInset, y: controlY, width: controlWidth, height: headerControlHeight))
+        place(search, NSRect(x: searchX, y: controlY, width: searchWidth, height: headerControlHeight))
+        place(focusButton, NSRect(x: focused ? (collapsedHeaderWidth - controlWidth) / 2 : toggleX,
+                                  y: controlY, width: controlWidth, height: headerControlHeight))
+        place(sidebar, NSRect(x: 0, y: footerTop, width: sidebarWidth,
+                             height: max(0, headerBottom - footerTop)))
+        // With the sidebar hidden, only a short divider remains beside the restore button.
+        let dividerBottom = focused ? headerY : bottom
+        place(vertical, NSRect(x: headerWidth, y: dividerBottom, width: ruleWidth,
+                               height: max(0, toolbarBottom - dividerBottom)))
+        place(tabScroll, NSRect(x: tabX, y: headerY, width: max(0, width - tabX), height: workspaceHeaderHeight))
+
+        let gutterWidth: CGFloat = lineNumbers && isTextFile && selectedID != nil
+            ? max(44, CGFloat(String(lineIndex.starts.count).count) * 10 + 18) : 0
+        let editorHeight = max(0, headerBottom - bottom)
+        place(gutter, NSRect(x: editorX, y: bottom, width: gutterWidth, height: editorHeight))
         gutter.isHidden = gutterWidth == 0
-        place(writing, NSRect(x: x + gutterWidth, y: bottom, width: max(0, editorWidth - gutterWidth), height: max(0, tabY - bottom)))
-        place(statusBar, NSRect(x: 0, y: 0, width: root.bounds.width, height: statusHeight))
-        place(statusRule, NSRect(x: 0, y: statusHeight - 1, width: root.bounds.width, height: 1))
+        place(writing, NSRect(x: editorX + gutterWidth, y: bottom,
+                              width: max(0, editorWidth - gutterWidth), height: editorHeight))
+        if isTextFile {
+            let minimum = NSSize(width: writing.contentSize.width, height: 0)
+            if editor.minSize != minimum { editor.minSize = minimum }
+            if editor.frame.width < minimum.width { editor.setFrameSize(NSSize(width: minimum.width, height: editor.frame.height)) }
+        }
+        place(statusBar, NSRect(x: 0, y: 0, width: width, height: statusHeight))
+        place(statusRule, NSRect(x: 0, y: statusHeight - ruleWidth, width: width, height: ruleWidth))
         workspaceLabel.frame = NSRect(x: edgeInset, y: 3, width: 190, height: 17)
-        positionLabel.frame = NSRect(x: max(0, root.bounds.width - 320), y: 3, width: 312, height: 17)
+        positionLabel.frame = NSRect(x: max(0, width - 320), y: 3, width: 312, height: 17)
         gutter.needsDisplay = true
-        let footerY = (footer - 24) / 2
-        place(footerRule, NSRect(x: 0, y: bottom + footer - 1, width: sidebarWidth, height: 1))
+        let footerY = (footerHeight - headerControlHeight) / 2
+        place(footerRule, NSRect(x: 0, y: footerTop - ruleWidth, width: sidebarWidth, height: ruleWidth))
         footerRule.isHidden = focused
-        place(trashButton, NSRect(x: sidebarWidth - edgeInset - 24, y: bottom + footerY, width: 24, height: 24))
-        place(emptyTrashButton, NSRect(x: edgeInset, y: bottom + footerY, width: 112, height: 24))
+        place(trashButton, NSRect(x: sidebarWidth - edgeInset - controlWidth, y: bottom + footerY,
+                                  width: controlWidth, height: headerControlHeight))
+        place(emptyTrashButton, NSRect(x: edgeInset, y: bottom + footerY, width: 112, height: headerControlHeight))
     }
 
     func windowDidResize(_ notification: Notification) { layoutBody() }
@@ -364,13 +402,12 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let palette = theme.palette
         window.backgroundColor = palette.chrome
         if let root = window.contentView { paint(root, palette.chrome) }
-        paint(navigationBar, focused ? palette.paper : palette.navigation)
+        paint(navigationBar, palette.navigation)
         paint(navigationBackground, palette.navigation)
         paint(vertical, palette.strip)
         paint(toolbarRule, palette.strip)
         paint(headerRule, palette.strip)
         paint(footerRule, palette.strip)
-        paint(tabRule, palette.strip)
         paint(statusRule, palette.strip)
         paint(statusBar, palette.chrome)
         paint(gutter, palette.paper)
@@ -443,11 +480,20 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     private func naturalParagraph() -> NSParagraphStyle {
         let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .natural; paragraph.baseWritingDirection = .natural
+        paragraph.alignment = isTextFile ? .left : .natural
+        paragraph.baseWritingDirection = isTextFile ? .leftToRight : .natural
+        if isTextFile {
+            let font = baseFont()
+            let height = ceil(font.ascender - font.descender + font.leading) + 3
+            paragraph.minimumLineHeight = height
+            paragraph.maximumLineHeight = height
+            paragraph.lineBreakMode = .byClipping
+        }
         return paragraph
     }
 
     private func baseFont(bold: Bool = false) -> NSFont {
+        if isTextFile { return .monospacedSystemFont(ofSize: codeFontSize, weight: .regular) }
         if monospaced { return .monospacedSystemFont(ofSize: fontSize, weight: bold ? .bold : .regular) }
         return bold ? .boldSystemFont(ofSize: fontSize) : .systemFont(ofSize: fontSize)
     }
@@ -467,7 +513,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     private func styledText(_ note: Note) -> NSAttributedString {
         let text = NSMutableAttributedString(string: note.text, attributes: attributes())
-        for run in note.styles ?? [] {
+        for run in (isTextFile ? [] : note.styles ?? []) {
             text.addAttributes(attributes(bold: run.bold, italic: run.italic, underline: run.underline),
                 range: NSRange(location: run.location, length: run.length))
         }
@@ -475,7 +521,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
 
     private func extractStyles() -> [TextStyleRun] {
-        guard let storage = editor.textStorage else { return [] }
+        guard !isTextFile, let storage = editor.textStorage else { return [] }
         var runs: [TextStyleRun] = []
         storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attrs, range, _ in
             let (b, i, u) = self.traits(attrs)
@@ -550,7 +596,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
                 disclosure.widthAnchor.constraint(equalToConstant: 16),
                 disclosure.heightAnchor.constraint(equalToConstant: 26)])
         case .note(let id, _):
-            name = noteTitles[id] ?? ""; symbol = "doc.text"; indent = base + 16
+            name = noteTitles[id] ?? ""; symbol = noteKinds[id] == .plainText ? "doc" : "doc.text"; indent = base + 16
         }
         let image = NSImageView()
         image.image = symbolImage(symbol, size: 14, weight: .regular)
@@ -616,6 +662,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         case .folder(.folder(let id)):
             guard scope == .folder(id), selectedID == nil else { return }
             add("New Note", #selector(newNote(_:)))
+            add("New Text File…", #selector(newTextFile(_:)))
             add("New Subfolder…", #selector(newSubfolder(_:)))
             menu.addItem(.separator())
             add("Rename…", #selector(renameFolder(_:)))
@@ -678,6 +725,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         guard selectedID != note.id else { updateControls(); return }
         loadingNote = true
         selectedID = note.id
+        configureEditor(for: note.documentKind)
         if parent != .trash && !openTabs.contains(id) { openTabs.append(id) }
         editor.isEditable = parent != .trash
         editor.textStorage?.setAttributedString(styledText(note))
@@ -692,6 +740,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     private func clearEditor() {
         loadingNote = true; selectedID = nil
+        configureEditor(for: .note)
         editor.string = ""; editor.undoManager?.removeAllActions(); editor.isEditable = false
         editor.typingAttributes = attributes()
         loadingNote = false; rebuildLineIndex(); updateControls()
@@ -705,6 +754,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let folders = store.folders
         let subfolders = Dictionary(grouping: folders, by: \.parentID)
         noteTitles = Dictionary(uniqueKeysWithValues: (active + trash).map { ($0.id, $0.title) })
+        noteKinds = Dictionary(uniqueKeysWithValues: (active + trash).map { ($0.id, $0.documentKind) })
         var next: [ExplorerRow] = []
         var depths: [Int] = []
         func append(_ row: ExplorerRow, depth: Int) { next.append(row); depths.append(depth) }
@@ -776,6 +826,74 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         updateControls()
     }
 
+    // One editor; its presentation changes with the persistent document kind.
+    private func configureEditor(for kind: DocumentKind) {
+        currentKind = kind
+        editor.isRichText = !isTextFile
+        writing.hasHorizontalScroller = isTextFile
+        editor.isHorizontallyResizable = isTextFile
+        editor.autoresizingMask = isTextFile ? [] : [.width]
+        editor.textContainer?.widthTracksTextView = !isTextFile
+        editor.minSize = NSSize(width: writing.contentSize.width, height: 0)
+        editor.frame = NSRect(origin: .zero, size: writing.contentSize)
+        editor.textContainer?.containerSize = NSSize(
+            width: isTextFile ? CGFloat.greatestFiniteMagnitude : writing.contentSize.width,
+            height: CGFloat.greatestFiniteMagnitude)
+        editor.defaultParagraphStyle = naturalParagraph()
+        editor.font = baseFont()
+        editor.typingAttributes = attributes()
+        writing.contentView.scroll(to: .zero)
+        writing.reflectScrolledClipView(writing.contentView)
+    }
+
+    @objc private func showDocumentMenu(_ sender: NSButton) {
+        let menu = NSMenu()
+        for (title, action) in [("New Note", #selector(newNote(_:))), ("New Text File…", #selector(newTextFile(_:))), ("Import Text File…", #selector(importTextFile(_:)))] {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY + 2), in: sender)
+    }
+
+    @objc func newTextFile(_ sender: Any?) {
+        guard saveNotes(), let name = prompt(title: "New Text File", detail: "Enter a filename, such as script.py or README.md.", initial: "Untitled.txt") else { return }
+        createTextFile(name: name, text: "")
+    }
+
+    private func createTextFile(name: String, text: String) {
+        if showingTrash { scope = .folder(store.defaultFolderID) }
+        guard case .folder(let folderID) = scope else { return }
+        do {
+            let id = try store.createTextFile(name: name, text: text, folderID: folderID)
+            expandPath(scope); search.stringValue = ""
+            refreshNotes(preferredID: id)
+            window.makeFirstResponder(editor)
+        } catch { show(error) }
+    }
+
+    @objc func importTextFile(_ sender: Any?) {
+        guard saveNotes() else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false; panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.message = "Import a UTF-8 text file as an independent workspace copy."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            createTextFile(name: url.lastPathComponent, text: text)
+        } catch { show(error) }
+    }
+
+    @objc func exportTextFile(_ sender: Any?) {
+        guard isTextFile, !showingTrash, let id = selectedID, saveNotes(),
+              let file = store.notes.first(where: { $0.id == id }) else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = file.title
+        panel.message = "Export an independent UTF-8 copy."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try Data(file.text.utf8).write(to: url, options: .atomic) } catch { show(error) }
+    }
+
     @objc func newNote(_ sender: Any?) {
         guard saveNotes() else { return }
         if showingTrash { scope = .folder(store.defaultFolderID) }
@@ -788,11 +906,30 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
 
     func textDidChange(_ notification: Notification) {
-        guard !loadingNote, !showingTrash, let id = selectedID else { return }
+        guard !loadingNote, !showingTrash, selectedID != nil else { return }
+
+        status.stringValue = "Saving…"
+        status.textColor = .secondaryLabelColor
+        status.toolTip = nil
+        status.isHidden = false
+
         normalizeDisplayFonts()
         rebuildLineIndex()
-        _ = saveNotes()
-        refreshNotes(preferredID: id, keepEditedMatch: true)
+
+        if autosaveTimer == nil {
+            autosaveTimer = Timer.scheduledTimer(
+                timeInterval: 0.25,
+                target: self,
+                selector: #selector(flushAutosave(_:)),
+                userInfo: nil,
+                repeats: false
+            )
+        }
+    }
+
+    @objc private func flushAutosave(_ timer: Timer) {
+        guard autosaveTimer === timer else { return }
+        saveAction(nil)
     }
 
     private func updateControls() {
@@ -807,9 +944,9 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         emptyTrashButton.isEnabled = !store.trashedNotes.isEmpty
         search.placeholderString = showingTrash ? "Search trash" : "Search notes"
         let editing = selectedID != nil && !showingTrash
-        for button in formatButtons { button.isHidden = !editing; button.isEnabled = editing }
+        for button in formatButtons { button.isHidden = !editing || isTextFile; button.isEnabled = editing && !isTextFile }
         status.isHidden = !editing && !saveFailed
-        gutter.active = selectedID != nil
+        gutter.active = isTextFile && selectedID != nil
         refreshTabs()
         updatePosition()
         layoutBody()
@@ -899,7 +1036,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     @objc func renameNote(_ sender: Any?) {
         guard !showingTrash, let id = selectedID, let note = store.notes.first(where: { $0.id == id }),
-              saveNotes(), let title = prompt(title: "Rename Note", detail: "Leave blank to use the first line of the note.", initial: note.title) else { return }
+              saveNotes(), let title = prompt(title: isTextFile ? "Rename File" : "Rename Note", detail: isTextFile ? "Enter the filename and extension." : "Leave blank to use the first line of the note.", initial: note.title) else { return }
         do { try store.renameNote(id: id, title: title); refreshNotes(preferredID: id, keepEditedMatch: true) } catch { show(error) }
     }
 
@@ -936,7 +1073,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     @objc func toggleFocus(_ sender: Any?) {
         focused.toggle()
-        for view in [sidebar, vertical, search, folderButton] as [NSView] { view.isHidden = focused }
+        for view in [sidebar, search, folderButton] as [NSView] { view.isHidden = focused }
         updateFocusGlyph()
         updateControls()
         window.makeFirstResponder(editor)
@@ -945,6 +1082,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     @objc func smallerText(_ sender: Any?) { changeFontSize(by: -2) }
     @objc func largerText(_ sender: Any?) { changeFontSize(by: 2) }
     private func changeFontSize(by delta: CGFloat) {
+        guard !isTextFile, editor.isEditable else { return }
         let old = fontSize
         fontSize = max(16, min(44, fontSize + delta))
         guard fontSize != old else { return }
@@ -956,6 +1094,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     // A native undo can reinsert text carrying the former display font size.
     // Normalize sizes without changing stored formatting or creating undo steps.
     private func normalizeDisplayFonts(forceFamily: Bool = false) {
+        guard !isTextFile else { return }
         let wasLoading = loadingNote
         loadingNote = true
         defer { loadingNote = wasLoading }
@@ -989,8 +1128,9 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
 
     @objc func toggleMonospaced(_ sender: Any?) {
+        guard !isTextFile else { return }
         monospaced.toggle()
-        UserDefaults.standard.set(monospaced, forKey: "editorMonospaced")
+        UserDefaults.standard.set(monospaced, forKey: "noteMonospaced")
         normalizeDisplayFonts(forceFamily: true)
         gutter.needsDisplay = true
     }
@@ -1003,8 +1143,12 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     private func updatePosition() {
         guard selectedID != nil else { positionLabel.stringValue = ""; return }
+        if !isTextFile {
+            positionLabel.stringValue = "Note" + (showingTrash ? "    Read only" : "")
+            return
+        }
         let position = lineIndex.location(at: editor.selectedRange().location)
-        positionLabel.stringValue = "Ln \(position.line), Col \(position.column)    UTF-8" + (showingTrash ? "    Read only" : "")
+        positionLabel.stringValue = "Text    Ln \(position.line), Col \(position.column)    UTF-8" + (showingTrash ? "    Read only" : "")
         gutter.needsDisplay = true
     }
 
@@ -1019,6 +1163,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     private func refreshTabs() {
         let notes = store.notes
         let active = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0.title) })
+        let kinds = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0.documentKind) })
         openTabs.removeAll { active[$0] == nil }
         let ids = showingTrash ? [] : openTabs
         let signature = [theme.rawValue, selectedID?.uuidString ?? "", showingTrash ? "trash" : "notes"] + ids.map { $0.uuidString + (active[$0] ?? "") }
@@ -1030,26 +1175,34 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         for (i, id) in ids.enumerated() {
             let title = active[id] ?? "Note"
             let labelFont = NSFont.systemFont(ofSize: 12)
-            let width = min(220, max(105, (title as NSString).size(withAttributes: [.font: labelFont]).width + 52))
-            let tab = NSView(frame: NSRect(x: x, y: 0, width: width, height: tabHeight))
+            let width = min(220, max(105, ceil((title as NSString).size(withAttributes: [.font: labelFont]).width) + 58))
+            let tab = NSView(frame: NSRect(x: x, y: 0, width: width, height: workspaceHeaderHeight))
             let isSelected = id == selectedID
             paint(tab, isSelected ? theme.palette.paper : theme.palette.chrome)
-            let glyph = NSImageView(frame: NSRect(x: 9, y: 8, width: 14, height: 14))
-            glyph.image = symbolImage("doc.text", size: 12, weight: .regular)
+            let glyph = NSImageView(frame: NSRect(x: edgeInset, y: (workspaceHeaderHeight - 14) / 2, width: 14, height: 14))
+            glyph.image = symbolImage(kinds[id] == .plainText ? "doc" : "doc.text", size: 12, weight: .regular)
             glyph.contentTintColor = .secondaryLabelColor
             tab.addSubview(glyph)
             let select = button(title, #selector(selectTab(_:)), hint: title)
             select.tag = i; select.font = labelFont; select.alignment = .left
             select.cell?.truncatesLastVisibleLine = true
-            select.frame = NSRect(x: 26, y: 2, width: width - 50, height: tabHeight - 4)
+            let titleX = edgeInset + 14 + controlGap
+            let closeX = width - edgeInset - 18
+            select.frame = NSRect(x: titleX, y: (workspaceHeaderHeight - headerControlHeight) / 2,
+                                  width: max(0, closeX - controlGap - titleX), height: headerControlHeight)
             tab.addSubview(select)
             let close = button("×", #selector(closeTab(_:)), hint: "Close " + title)
-            close.tag = i; close.frame = NSRect(x: width - 22, y: 4, width: 20, height: 22)
+            close.tag = i
+            close.image = symbolImage("xmark", size: 10, weight: .medium)
+            close.imagePosition = close.image == nil ? .noImage : .imageOnly
+            close.contentTintColor = .secondaryLabelColor
+            close.frame = NSRect(x: closeX, y: (workspaceHeaderHeight - headerControlHeight) / 2,
+                                 width: 18, height: headerControlHeight)
             tab.addSubview(close)
-            let border = NSView(frame: NSRect(x: width - 1, y: 0, width: 1, height: tabHeight))
+            let border = NSView(frame: NSRect(x: width - 1, y: 0, width: 1, height: workspaceHeaderHeight))
             paint(border, theme.palette.strip); tab.addSubview(border)
             if isSelected {
-                let indicator = NSView(frame: NSRect(x: 0, y: tabHeight - 1, width: width, height: 1))
+                let indicator = NSView(frame: NSRect(x: 0, y: workspaceHeaderHeight - 1, width: width - ruleWidth, height: ruleWidth))
                 paint(indicator, theme.palette.accent); tab.addSubview(indicator)
                 selectedFrame = tab.frame
             }
@@ -1060,10 +1213,10 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             let label = NSTextField(labelWithString: note.title + " — Trash")
             label.font = .systemFont(ofSize: 12); label.textColor = .secondaryLabelColor
             label.lineBreakMode = .byTruncatingTail
-            label.frame = NSRect(x: 10, y: 6, width: 290, height: 18)
+            label.frame = NSRect(x: edgeInset, y: (workspaceHeaderHeight - 18) / 2, width: 290, height: 18)
             tabDocument.addSubview(label); x = 310
         }
-        tabDocument.frame = NSRect(x: 0, y: 0, width: max(x, 1), height: tabHeight)
+        tabDocument.frame = NSRect(x: 0, y: 0, width: max(x, 1), height: workspaceHeaderHeight)
         if let rect = selectedFrame { tabDocument.scrollToVisible(rect) }
     }
 
@@ -1111,7 +1264,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         return attributes(bold: b, italic: i, underline: u)
     }
     private func toggleFormat(_ format: Format) {
-        guard editor.isEditable, let storage = editor.textStorage else { return }
+        guard !isTextFile, editor.isEditable, let storage = editor.textStorage else { return }
         let range = editor.selectedRange()
         window.makeFirstResponder(editor)
         if range.length == 0 {
@@ -1146,6 +1299,9 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     @discardableResult
     func saveNotes() -> Bool {
+        autosaveTimer?.invalidate()
+        autosaveTimer = nil
+
         do {
             if !loadingNote, !showingTrash, let id = selectedID {
                 try store.update(id: id, text: editor.string, styles: extractStyles())
@@ -1161,22 +1317,30 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             return false
         }
     }
-    @objc func saveAction(_ sender: Any?) { _ = saveNotes() }
+    @objc func saveAction(_ sender: Any?) {
+        if saveNotes(), !showingTrash, let id = selectedID {
+            refreshNotes(preferredID: id, keepEditedMatch: true)
+        }
+    }
     func windowShouldClose(_ sender: NSWindow) -> Bool { saveNotes() }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(toggleLineNumbers(_:)):
-            menuItem.state = lineNumbers ? .on : .off; return true
+            menuItem.state = lineNumbers ? .on : .off; return isTextFile && selectedID != nil
         case #selector(toggleMonospaced(_:)):
-            menuItem.state = monospaced ? .on : .off; return true
+            menuItem.state = monospaced ? .on : .off; return !isTextFile && selectedID != nil
         case #selector(closeCurrentTab(_:)):
             return !showingTrash && selectedID != nil
         case #selector(changeTheme(_:)):
             menuItem.state = (menuItem.representedObject as? String) == theme.rawValue ? .on : .off
             return true
-        case #selector(renameNote(_:)), #selector(moveNote(_:)), #selector(boldText(_:)), #selector(italicText(_:)), #selector(underlineText(_:)), #selector(smallerText(_:)), #selector(largerText(_:)):
+        case #selector(renameNote(_:)), #selector(moveNote(_:)):
             return selectedID != nil && !showingTrash
+        case #selector(exportTextFile(_:)):
+            return isTextFile && selectedID != nil && !showingTrash
+        case #selector(boldText(_:)), #selector(italicText(_:)), #selector(underlineText(_:)), #selector(smallerText(_:)), #selector(largerText(_:)):
+            return selectedID != nil && !showingTrash && !isTextFile
         case #selector(renameFolder(_:)), #selector(newSubfolder(_:)):
             if case .folder = scope { return true }; return false
         case #selector(deletePermanently(_:)):
