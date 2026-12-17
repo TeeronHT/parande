@@ -1,7 +1,7 @@
 import Foundation
 
 // UTF-16 offsets match NSTextStorage and NSRange. Only the supported
-// presentation attributes are persisted; fonts and colors are display settings.
+// presentation attributes and note point sizes are persisted; font family and colors are display settings.
 struct TextStyleRun: Codable, Equatable {
     let location: Int
     let length: Int
@@ -9,7 +9,10 @@ struct TextStyleRun: Codable, Equatable {
     var italic: Bool = false
     var underline: Bool = false
 
-    var isPlain: Bool { !bold && !italic && !underline }
+    // nil is the default 16-point note size, including old library records.
+    var pointSize: Int? = nil
+
+    var isPlain: Bool { !bold && !italic && !underline && (pointSize == nil || pointSize == 16) }
 }
 
 struct Folder: Codable, Identifiable, Equatable {
@@ -70,7 +73,8 @@ struct Note: Codable, Identifiable, Equatable {
         for run in runs {
             guard run.location >= previousEnd, run.length > 0,
                   run.location <= count, run.length <= count - run.location,
-                  boundary(run.location), boundary(run.location + run.length) else { return false }
+                  boundary(run.location), boundary(run.location + run.length),
+                  run.pointSize.map({ (16...44).contains($0) }) ?? true else { return false }
             previousEnd = run.location + run.length
         }
         return true

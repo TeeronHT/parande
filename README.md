@@ -1,4 +1,4 @@
-# yadegar
+# Yadegar
 Locally stored notes app (for now)
 
 # Future plans:
@@ -7,3 +7,5 @@ Allows for overview of various nodes (memory, FLOP utilization, etc.)
 
 # Currently:
 Will try to make this a Mac application so it's usable as an ide/text editor
+To run, do ''' make clean && make run '''
+Make sure to have the necessary Xcode dependencies installed

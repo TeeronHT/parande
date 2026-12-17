@@ -17,6 +17,17 @@ struct EditorLineIndexTests {
                 precondition(location.line == line + 1 && location.column == offset - expected[line] + 1)
             }
         }
-        print("Editor line index tests passed")
+        let mixed = "سلام\r\n😀x\nlast\n"
+        func lines(_ offset: Int, _ length: Int = 0) -> NSRange? {
+            NoteFormattingRange.lines(in: mixed, selection: NSRange(location: offset, length: length))
+        }
+        precondition(lines(2) == NSRange(location: 0, length: 6))
+        precondition(lines(6) == NSRange(location: 6, length: 4))
+        precondition(lines(0, 6) == NSRange(location: 0, length: 6))
+        precondition(lines(2, 5) == NSRange(location: 0, length: 10))
+        precondition(lines(15) == NSRange(location: 15, length: 0))
+        precondition(lines(16) == nil)
+        precondition(NoteFormattingRange.lines(in: "", selection: NSRange(location: 0, length: 0)) == NSRange(location: 0, length: 0))
+        print("Editor line index and formatting range tests passed")
     }
 }

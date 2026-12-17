@@ -66,7 +66,7 @@ final class NoteStore {
             library = NoteLibrary()
         }
         let beforeMigration = library
-        library.version = 3
+        library.version = 4
         if library.defaultFolderID == nil {
             if let existing = library.folders.first(where: { $0.parentID == nil && $0.name.localizedCaseInsensitiveCompare("Notes") == .orderedSame }) {
                 library.defaultFolderID = existing.id
@@ -92,14 +92,14 @@ final class NoteStore {
             decoded = try decoder.decode(NoteLibrary.self, from: data)
         }
         let folderIDs = Set(decoded.folders.map(\.id))
-        guard [1, 2, 3].contains(decoded.version), folderIDs.count == decoded.folders.count,
+        guard [1, 2, 3, 4].contains(decoded.version), folderIDs.count == decoded.folders.count,
               Set(decoded.notes.map(\.id)).count == decoded.notes.count,
               (decoded.defaultFolderID.map { id in decoded.folders.contains { $0.id == id && $0.parentID == nil } } ?? true),
               validHierarchy(decoded.folders),
               decoded.notes.allSatisfy({ note in
                   (note.folderID.map { folderIDs.contains($0) } ?? true) &&
                   Note.validStyles(note.styles ?? [], in: note.text) &&
-                  (note.documentKind != .plainText || (decoded.version == 3 &&
+                  (note.documentKind != .plainText || (decoded.version >= 3 &&
                       (note.styles ?? []).isEmpty && note.customTitle.map(validFilename) == true))
               }) else { throw StoreError.invalidLibrary }
         return decoded
@@ -174,8 +174,8 @@ final class NoteStore {
 
     func update(id: UUID, text: String, styles: [TextStyleRun] = []) throws {
         guard let index = library.notes.firstIndex(where: { $0.id == id && $0.deletedAt == nil }) else { return }
+        guard Note.validStyles(styles, in: text) else { throw StoreError.invalidLibrary }
         let normalized = library.notes[index].documentKind == .plainText ? [] : styles.filter { !$0.isPlain }
-        guard Note.validStyles(normalized, in: text) else { throw StoreError.invalidLibrary }
         guard !library.notes[index].text.utf8.elementsEqual(text.utf8) || (library.notes[index].styles ?? []) != normalized else { return }
         library.notes[index].text = text
         library.notes[index].styles = normalized.isEmpty ? nil : normalized

@@ -4,6 +4,7 @@ import AppKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mainWindow: MainWindow?
+    private var notebookLock: NotebookLock?
 
     static func main() {
         let app = NSApplication.shared
@@ -15,7 +16,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
-            let store = try NoteStore()
+            let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            let directory = support.appendingPathComponent("Yadegar", isDirectory: true)
+            notebookLock = try NotebookLock(directory: directory)
+            let store = try NoteStore(directory: directory)
             let controller = MainWindow(store: store)
             mainWindow = controller
             installMenu(controller: controller)
@@ -37,12 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let mainWindow = mainWindow else { return .terminateNow }
-        if mainWindow.saveNotes() { return .terminateNow }
-        let alert = NSAlert()
-        alert.messageText = "Your latest changes could not be saved."
-        alert.informativeText = "Keep Yadegar open and try saving again before quitting."
-        alert.addButton(withTitle: "Keep Open")
-        alert.runModal()
+        if mainWindow.prepareToClose() { return .terminateNow }
         return .terminateCancel
     }
 
@@ -63,11 +62,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let fileMenu = NSMenu(title: "File")
         add("New Note", to: fileMenu, action: #selector(MainWindow.newNote(_:)), key: "n")
         add("New Text File…", to: fileMenu, action: #selector(MainWindow.newTextFile(_:)))
-        add("Import Text File…", to: fileMenu, action: #selector(MainWindow.importTextFile(_:)))
-        add("Export Text File…", to: fileMenu, action: #selector(MainWindow.exportTextFile(_:)))
+        add("Open File…", to: fileMenu, action: #selector(MainWindow.openFilePanel(_:)), key: "o")
+        add("Open Folder…", to: fileMenu, action: #selector(MainWindow.openFolderPanel(_:)), key: "o", shift: true)
+        add("Import Text Copy into Notes…", to: fileMenu, action: #selector(MainWindow.importTextFile(_:)))
+        add("Export Managed Text Copy…", to: fileMenu, action: #selector(MainWindow.exportTextFile(_:)))
         add("New Folder…", to: fileMenu, action: #selector(MainWindow.newFolder(_:)), key: "n", shift: true)
         add("New Subfolder…", to: fileMenu, action: #selector(MainWindow.newSubfolder(_:)))
         add("Save", to: fileMenu, action: #selector(MainWindow.saveAction(_:)), key: "s")
+        add("Save Copy As…", to: fileMenu, action: #selector(MainWindow.saveDiskAs(_:)), key: "s", shift: true)
+        add("Reload File from Disk…", to: fileMenu, action: #selector(MainWindow.reloadDiskFile(_:)))
         add("Close Editor Tab", to: fileMenu, action: #selector(MainWindow.closeCurrentTab(_:)), key: "w")
         fileMenu.addItem(.separator())
         add("Rename Note…", to: fileMenu, action: #selector(MainWindow.renameNote(_:)), key: "r", shift: true)
@@ -93,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             editMenu.addItem(withTitle: title, action: Selector(action), keyEquivalent: key)
         }
         editMenu.addItem(.separator())
-        add("Find Notes", to: editMenu, action: #selector(MainWindow.findNotes(_:)), key: "f")
+        add("Find in Workspace", to: editMenu, action: #selector(MainWindow.findNotes(_:)), key: "f")
         editItem.submenu = editMenu
         menu.addItem(editItem)
         let formatItem = NSMenuItem()
@@ -108,6 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(formatItem)
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
+        add("Refresh Workspace", to: viewMenu, action: #selector(MainWindow.refreshWorkspace(_:)))
         add("Toggle Writing Focus", to: viewMenu, action: #selector(MainWindow.toggleFocus(_:)), key: "f", shift: true)
         add("Line Numbers", to: viewMenu, action: #selector(MainWindow.toggleLineNumbers(_:)))
         add("Monospaced Notes", to: viewMenu, action: #selector(MainWindow.toggleMonospaced(_:)))

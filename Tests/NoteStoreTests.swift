@@ -67,6 +67,25 @@ struct NoteStoreTests {
         precondition(reloaded.text == content && reloaded.styles == runs)
         precondition(reloaded.folderID == family && reloaded.title == "خاطرات")
         precondition(store.folders.contains { $0.id == empty && $0.name == "Childhood" })
+        // Point sizes are independently persisted with other traits, including
+        // UTF-16 spans over emoji, and do not change the underlying text bytes.
+        let sized = [TextStyleRun(location: 0, length: 4, bold: true, pointSize: 20),
+                     TextStyleRun(location: 5, length: 2, underline: true, pointSize: 24),
+                     TextStyleRun(location: 8, length: 7, italic: true)]
+        try store.update(id: rich, text: content, styles: sized)
+        try store.save()
+        store = try NoteStore(directory: folder)
+        let sizedReload = store.notes.first { $0.id == rich }!
+        precondition(sizedReload.text.utf8.elementsEqual(content.utf8) && sizedReload.styles == sized)
+        precondition(!Note.validStyles([TextStyleRun(location: 0, length: 4, pointSize: 45)], in: content))
+        precondition(!Note.validStyles([TextStyleRun(location: 5, length: 1, pointSize: 20)], in: content))
+        do {
+            try store.update(id: rich, text: content, styles: [TextStyleRun(location: 0, length: 4, pointSize: 0)])
+            fatalError("Invalid font size accepted")
+        } catch { }
+        precondition(store.notes.first { $0.id == rich }?.styles == sized)
+        try store.update(id: rich, text: content, styles: runs)
+        try store.save()
         try store.moveNote(id: rich, to: empty)
         try store.moveToTrash(id: rich)
         store = try NoteStore(directory: folder)
@@ -189,7 +208,7 @@ struct NoteStoreTests {
         precondition(!cleaned.notes.contains { $0.id == nestedNote })
         precondition(cleaned.folders.first(where: { $0.id == grandchildID })?.parentID == childID)
         let valid = try JSONDecoder().decode(NoteLibrary.self, from: Data(contentsOf: nestedFile))
-        precondition(valid.version == 3)
+        precondition(valid.version == 4)
         for badParent in [grandchildID, UUID()] {
             var malformed = valid
             malformed.folders[malformed.folders.firstIndex { $0.id == childID }!].parentID = badParent
