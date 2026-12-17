@@ -32,6 +32,12 @@ final class NoteStore {
         }
     }
 
+    var defaultFolderID: UUID {
+        // Initialization establishes this invariant before the store is exposed.
+        guard let id = library.defaultFolderID else { preconditionFailure("Missing default folder") }
+        return id
+    }
+
     var folders: [Folder] {
         library.folders.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
@@ -54,10 +60,22 @@ final class NoteStore {
         } else {
             library = NoteLibrary()
         }
-        if notes.isEmpty {
-            library.notes.insert(Note(), at: 0)
-            try save()
+        let beforeMigration = library
+        library.version = 2
+        if library.defaultFolderID == nil {
+            if let existing = library.folders.first(where: { $0.parentID == nil && $0.name.localizedCaseInsensitiveCompare("Notes") == .orderedSame }) {
+                library.defaultFolderID = existing.id
+            } else {
+                let folder = Folder(name: "Notes")
+                library.folders.append(folder)
+                library.defaultFolderID = folder.id
+            }
         }
+        for index in library.notes.indices where library.notes[index].folderID == nil {
+            library.notes[index].folderID = defaultFolderID
+        }
+        if notes.isEmpty { library.notes.insert(Note(folderID: defaultFolderID), at: 0) }
+        if library != beforeMigration { try save() }
     }
 
     private static func decodeLibrary(_ data: Data) throws -> NoteLibrary {
@@ -69,13 +87,42 @@ final class NoteStore {
             decoded = try decoder.decode(NoteLibrary.self, from: data)
         }
         let folderIDs = Set(decoded.folders.map(\.id))
-        guard decoded.version == 1, folderIDs.count == decoded.folders.count,
+        guard [1, 2].contains(decoded.version), folderIDs.count == decoded.folders.count,
               Set(decoded.notes.map(\.id)).count == decoded.notes.count,
+              (decoded.defaultFolderID.map { id in decoded.folders.contains { $0.id == id && $0.parentID == nil } } ?? true),
+              validHierarchy(decoded.folders),
               decoded.notes.allSatisfy({ note in
                   (note.folderID.map { folderIDs.contains($0) } ?? true) &&
                   Note.validStyles(note.styles ?? [], in: note.text)
               }) else { throw StoreError.invalidLibrary }
         return decoded
+    }
+
+    private static func validHierarchy(_ folders: [Folder]) -> Bool {
+        let byID = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+        var verified = Set<UUID>()
+        for folder in folders {
+            var path = Set<UUID>()
+            var current: UUID? = folder.id
+            while let id = current, !verified.contains(id) {
+                guard let entry = byID[id], path.insert(id).inserted else { return false }
+                current = entry.parentID
+            }
+            verified.formUnion(path)
+        }
+        return true
+    }
+
+    // Root-to-leaf path for navigation and unambiguous destination labels.
+    func folderPath(id: UUID) -> [Folder] {
+        let byID = Dictionary(uniqueKeysWithValues: library.folders.map { ($0.id, $0) })
+        var path: [Folder] = []
+        var current: UUID? = id
+        while let value = current, let folder = byID[value] {
+            path.append(folder)
+            current = folder.parentID
+        }
+        return Array(path.reversed())
     }
 
     private static func encodeLibrary(_ value: NoteLibrary) throws -> Data {
@@ -87,7 +134,7 @@ final class NoteStore {
     @discardableResult
     func createNote(folderID: UUID? = nil) -> UUID {
         let validFolder = folderID.flatMap { id in library.folders.contains { $0.id == id } ? id : nil }
-        let note = Note(folderID: validFolder)
+        let note = Note(folderID: validFolder ?? defaultFolderID)
         library.notes.insert(note, at: 0)
         return note.id
     }
@@ -120,31 +167,35 @@ final class NoteStore {
         }
     }
 
-    private func folderName(_ name: String, excluding id: UUID? = nil) throws -> String {
+    private func folderName(_ name: String, parentID: UUID?, excluding id: UUID? = nil) throws -> String {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { throw StoreError.emptyFolderName }
         guard !library.folders.contains(where: {
-            $0.id != id && $0.name.localizedCaseInsensitiveCompare(clean) == .orderedSame
+            $0.id != id && $0.parentID == parentID && $0.name.localizedCaseInsensitiveCompare(clean) == .orderedSame
         }) else { throw StoreError.duplicateFolder }
         return clean
     }
 
     @discardableResult
-    func createFolder(name: String) throws -> UUID {
-        let folder = Folder(name: try folderName(name))
+    func createFolder(name: String, parentID: UUID? = nil) throws -> UUID {
+        if let id = parentID, !library.folders.contains(where: { $0.id == id }) {
+            throw StoreError.invalidFolder
+        }
+        let folder = Folder(name: try folderName(name, parentID: parentID), parentID: parentID)
         try transaction { library.folders.append(folder) }
         return folder.id
     }
 
     func renameFolder(id: UUID, name: String) throws {
         guard let index = library.folders.firstIndex(where: { $0.id == id }) else { throw StoreError.invalidFolder }
-        let clean = try folderName(name, excluding: id)
+        let clean = try folderName(name, parentID: library.folders[index].parentID, excluding: id)
         guard library.folders[index].name != clean else { return }
         try transaction { library.folders[index].name = clean }
     }
 
-    func moveNote(id: UUID, to folderID: UUID?) throws {
-        if let folderID = folderID, !library.folders.contains(where: { $0.id == folderID }) {
+    func moveNote(id: UUID, to requestedFolderID: UUID?) throws {
+        let folderID = requestedFolderID ?? defaultFolderID
+        if !library.folders.contains(where: { $0.id == folderID }) {
             throw StoreError.invalidFolder
         }
         guard let index = library.notes.firstIndex(where: { $0.id == id && $0.deletedAt == nil }),
@@ -159,7 +210,7 @@ final class NoteStore {
         guard let index = library.notes.firstIndex(where: { $0.id == id && $0.deletedAt == nil }) else { return }
         try transaction {
             library.notes[index].deletedAt = Date()
-            if notes.isEmpty { library.notes.insert(Note(), at: 0) }
+            if notes.isEmpty { library.notes.insert(Note(folderID: defaultFolderID), at: 0) }
         }
     }
 

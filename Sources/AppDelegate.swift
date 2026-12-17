@@ -63,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let fileMenu = NSMenu(title: "File")
         add("New Note", to: fileMenu, action: #selector(MainWindow.newNote(_:)), key: "n")
         add("New Folder…", to: fileMenu, action: #selector(MainWindow.newFolder(_:)), key: "n", shift: true)
+        add("New Subfolder…", to: fileMenu, action: #selector(MainWindow.newSubfolder(_:)))
         add("Save", to: fileMenu, action: #selector(MainWindow.saveAction(_:)), key: "s")
         fileMenu.addItem(.separator())
         add("Rename Note…", to: fileMenu, action: #selector(MainWindow.renameNote(_:)), key: "r", shift: true)
@@ -71,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Move Note to Trash", to: fileMenu, action: #selector(MainWindow.changeTrashState(_:)))
         add("Delete Permanently…", to: fileMenu, action: #selector(MainWindow.deletePermanently(_:)))
         add("Empty Trash…", to: fileMenu, action: #selector(MainWindow.emptyTrash(_:)))
+        add("Show / Hide Trash", to: fileMenu, action: #selector(MainWindow.toggleTrash(_:)))
         fileItem.submenu = fileMenu
         menu.addItem(fileItem)
 

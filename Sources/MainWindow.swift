@@ -37,7 +37,7 @@ private enum NotebookTheme: String, CaseIterable {
     var palette: NotebookPalette {
         switch self {
         case .violet: return NotebookPalette(0x30283D, 0x272132, 0x211C2B, 0x533C71, 0x594375, 0xD8C5F5)
-        case .graphite: return NotebookPalette(0x303030, 0x292929, 0x202020, 0x414141, 0x494949, 0xE2E2E2)
+        case .graphite: return NotebookPalette(0x181818, 0x181818, 0x1F1F1F, 0x303030, 0x37373D, 0xD4D4D4)
         case .ocean: return NotebookPalette(0x243343, 0x202D3B, 0x19232F, 0x31536F, 0x3D5874, 0xBEDDF5)
         case .forest: return NotebookPalette(0x29382F, 0x222F28, 0x1B2820, 0x3B5945, 0x42644E, 0xC5E4CC)
         }
@@ -50,9 +50,19 @@ private final class NotebookRowView: NSTableRowView {
 
     override func drawSelection(in dirtyRect: NSRect) {
         guard selectionHighlightStyle != .none else { return }
-        let color = isEmphasized ? selectionColor : selectionColor.withAlphaComponent(0.65)
-        color.setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 2), xRadius: 5, yRadius: 5).fill()
+        selectionColor.setFill()
+        NSBezierPath(rect: bounds).fill()
+    }
+}
+
+@MainActor
+private final class ExplorerTableView: NSTableView {
+    var onContextClick: ((Int) -> Void)?
+
+    override func rightMouseDown(with event: NSEvent) {
+        let index = row(at: convert(event.locationInWindow, from: nil))
+        if index >= 0, let handler = onContextClick { handler(index) }
+        else { super.rightMouseDown(with: event) }
     }
 }
 
@@ -60,50 +70,62 @@ private final class NotebookRowView: NSTableRowView {
 final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextViewDelegate, NSWindowDelegate, NSSearchFieldDelegate, NSMenuItemValidation {
     let window: NSWindow
     private let store: NoteStore
-    private let table = NSTableView()
+    private let table = ExplorerTableView()
     private let editor = NoteTextView()
     private let search = NSSearchField()
-    private let folderTable = NSTableView()
-    private let folderScroll = NSScrollView()
-    private let folderDivider = NSBox()
-    private let purgeButton = NSButton(title: "Delete…", target: nil, action: nil)
+    private let trashButton = NSButton(title: "Trash", target: nil, action: nil)
+    private let footerRule = NSView()
     private let emptyTrashButton = NSButton(title: "Empty Trash…", target: nil, action: nil)
     private let navigationBar = NSView()
-    private var theme = NotebookTheme.violet
+    private let navigationBackground = NSView()
+    private let toolbarRule = NSView()
+    private let headerRule = NSView()
+    private var theme = NotebookTheme.graphite
     private let themeKey = "notebookTheme"
     private var saveFailed = false
     private let sidebar = NSScrollView()
     private let writing = NSScrollView()
-    private let vertical = NSBox()
+    private let vertical = NSView()
     private let status = NSTextField(labelWithString: "")
-    private let trashAction = NSButton(title: "Move to Trash", target: nil, action: nil)
     private let focusButton = NSButton(title: "−", target: nil, action: nil)
     private let folderButton = NSButton(title: "+", target: nil, action: nil)
     private var formatButtons: [NSButton] = []
-    private enum Scope: Equatable { case all, folder(UUID), trash }
-    private var scope: Scope = .all
-    private var scopes: [Scope] = []
+    private enum Scope: Hashable { case folder(UUID), trash }
+    private enum ExplorerRow: Equatable { case folder(Scope), note(UUID, Scope) }
+    private var scope: Scope
+    private var expanded: Set<Scope> = []
+    private var rows: [ExplorerRow] = []
+    private var noteTitles: [UUID: String] = [:]
     private var showingTrash: Bool { scope == .trash }
+    private var lastFolder: Scope?
+    private var lastNoteID: UUID?
     private var focused = false
     private var selectedID: UUID?
     private var loadingNote = false
-    private var visibleNotes: [Note] = []
     private var fontSize: CGFloat = 22
     private let fontSizeKey = "editorFontSize"
-    private let folderWidth: CGFloat = 175
-    private let sidebarWidth: CGFloat = 245
-    private var navigationWidth: CGFloat { folderWidth + sidebarWidth + 2 }
-    private let toolbarHeight: CGFloat = 47
-    private let navigationBarHeight: CGFloat = 22
+    private let sidebarWidth: CGFloat = 290
+    private var navigationWidth: CGFloat { sidebarWidth + 1 }
+    private let toolbarHeight: CGFloat = 28
+    private let navigationBarHeight: CGFloat = 32
+    // Shared spacing for the explorer header, rows and Trash footer.
+    private let edgeInset: CGFloat = 8
+    private let controlGap: CGFloat = 6
+    private let headerControlHeight: CGFloat = 26
+    private let treeIndent: CGFloat = 16
+    private var rowDepths: [Int] = []
     private enum Format { case bold, italic, underline }
 
     init(store: NoteStore) {
         self.store = store
+        scope = .folder(store.defaultFolderID)
+        expanded = [.folder(store.defaultFolderID)]
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 650),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
         window.title = "Yadegar"
         window.appearance = NSAppearance(named: .darkAqua)
+        window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.delegate = self
         let savedSize = UserDefaults.standard.double(forKey: fontSizeKey)
@@ -115,8 +137,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         window.contentMinSize = NSSize(width: 850, height: 400)
         window.setContentSize(NSSize(width: 1000, height: 650))
         window.center()
-        refreshScopes()
-        refreshNotes(preferredID: nil)
+        refreshNotes(preferredID: store.notes.first(where: { $0.folderID == store.defaultFolderID })?.id)
         window.makeFirstResponder(editor)
     }
 
@@ -127,8 +148,9 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
 
     private func style(_ button: NSButton, hint: String? = nil) {
-        button.bezelStyle = .rounded
-        button.font = .systemFont(ofSize: 14)
+        button.bezelStyle = .inline
+        button.isBordered = false
+        button.font = .systemFont(ofSize: 13)
         if let hint = hint { button.toolTip = hint; button.setAccessibilityLabel(hint) }
     }
 
@@ -136,7 +158,9 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 1000, height: 650))
         root.autoresizesSubviews = true
         window.contentView = root
-        let newButton = button("New Note", #selector(newNote(_:)))
+        let newButton = button("+", #selector(newNote(_:)), hint: "New note (⌘N)")
+        newButton.image = symbolImage("plus", size: 14, weight: .medium)
+        newButton.imagePosition = newButton.image == nil ? .noImage : .imageOnly
         let smaller = button("A−", #selector(smallerText(_:)), hint: "Decrease text size")
         let larger = button("A+", #selector(largerText(_:)), hint: "Increase text size")
         let bold = button("B", #selector(boldText(_:)), hint: "Bold")
@@ -146,40 +170,40 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let underline = button("U", #selector(underlineText(_:)), hint: "Underline")
         underline.attributedTitle = NSAttributedString(string: "U", attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue])
         formatButtons = [smaller, larger, bold, italic, underline]
-        trashAction.target = self; trashAction.action = #selector(changeTrashState(_:)); style(trashAction)
         focusButton.target = self; focusButton.action = #selector(toggleFocus(_:))
         focusButton.isBordered = false
         focusButton.font = .systemFont(ofSize: 15, weight: .semibold)
         focusButton.toolTip = "Hide folders and notes"
         focusButton.setAccessibilityLabel("Hide folders and notes")
-        folderButton.target = self; folderButton.action = #selector(newFolder(_:)); style(folderButton, hint: "New folder")
+        folderButton.target = self; folderButton.action = #selector(showFolderMenu(_:)); style(folderButton, hint: "New folder or subfolder")
+        folderButton.title = "+"
+        folderButton.image = symbolImage("folder.badge.plus", size: 15)
+        folderButton.imagePosition = folderButton.image == nil ? .noImage : .imageOnly
+        folderButton.contentTintColor = .labelColor
         status.stringValue = "Saved"
         status.font = .systemFont(ofSize: 12)
         status.textColor = .secondaryLabelColor
         status.alignment = .right
         status.lineBreakMode = .byTruncatingTail
 
-        purgeButton.target = self; purgeButton.action = #selector(deletePermanently(_:)); style(purgeButton, hint: "Permanently delete selected note")
+        trashButton.target = self; trashButton.action = #selector(toggleTrash(_:))
+        style(trashButton, hint: "Show Trash")
+        trashButton.imagePosition = .imageOnly
         emptyTrashButton.target = self; emptyTrashButton.action = #selector(emptyTrash(_:))
         style(emptyTrashButton, hint: "Permanently delete all notes in Trash")
-        folderScroll.hasVerticalScroller = true; folderScroll.autohidesScrollers = true
-        folderScroll.documentView = folderTable
-        folderTable.headerView = nil; folderTable.rowHeight = 33
-        folderTable.allowsEmptySelection = false
-        folderTable.backgroundColor = .controlBackgroundColor
-        folderTable.setAccessibilityLabel("Folders")
-        let folderColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("folder"))
-        folderColumn.resizingMask = .autoresizingMask
-        folderTable.addTableColumn(folderColumn)
-        folderTable.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        folderTable.dataSource = self; folderTable.delegate = self
         search.placeholderString = "Search notes"
-        search.font = .systemFont(ofSize: 14)
+        search.font = .systemFont(ofSize: 13)
+        search.focusRingType = .none
+        search.bezelStyle = .squareBezel
         search.sendsSearchStringImmediately = true
         search.delegate = self; search.target = self; search.action = #selector(searchChanged(_:))
         sidebar.hasVerticalScroller = true; sidebar.autohidesScrollers = true
+        sidebar.borderType = .noBorder
         sidebar.documentView = table
-        table.headerView = nil; table.rowHeight = 42
+        table.headerView = nil; table.rowHeight = 26
+        table.intercellSpacing = NSSize(width: 0, height: 0)
+        table.style = .plain
+        table.setAccessibilityLabel("Folders and notes")
         table.allowsEmptySelection = true
         table.usesAlternatingRowBackgroundColors = false
         table.backgroundColor = .controlBackgroundColor
@@ -188,7 +212,8 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         table.addTableColumn(column)
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.dataSource = self; table.delegate = self
-        table.target = self; table.doubleAction = #selector(renameNote(_:))
+        table.target = self; table.doubleAction = #selector(showExplorerMenu(_:))
+        table.onContextClick = { [weak self] row in self?.openExplorerMenu(at: row) }
 
         writing.hasVerticalScroller = true; writing.autohidesScrollers = true
         writing.borderType = .noBorder; writing.documentView = editor
@@ -199,7 +224,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         editor.autoresizingMask = [.width]
         editor.textContainer?.widthTracksTextView = true
         editor.textContainer?.containerSize = NSSize(width: 700, height: CGFloat.greatestFiniteMagnitude)
-        editor.textContainerInset = NSSize(width: 25, height: 22)
+        editor.textContainerInset = NSSize(width: 24, height: 24)
         editor.isRichText = true; editor.importsGraphics = false; editor.allowsUndo = true
         editor.isAutomaticQuoteSubstitutionEnabled = false
         editor.isAutomaticDashSubstitutionEnabled = false
@@ -211,38 +236,33 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         editor.delegate = self
 
         let height = root.bounds.height, width = root.bounds.width
-        // Two note actions on the left. Text controls stay anchored to the right.
-        let leftControls: [(NSButton, CGFloat, CGFloat)] = [(newButton, 12, 100), (trashAction, 120, 125)]
-        for (control, x, w) in leftControls {
-            control.frame = NSRect(x: x, y: height - 38, width: w, height: 30)
-            control.autoresizingMask = [.maxXMargin, .minYMargin]
-        }
-        var rightEdge = width - 12
-        for (control, w) in [(underline, CGFloat(34)), (italic, 34), (bold, 34), (larger, 43), (smaller, 43)] {
-            control.frame = NSRect(x: rightEdge - w, y: height - 38, width: w, height: 30)
+        // A single add glyph, with the editing controls anchored to the right.
+        let buttonY = height - toolbarHeight + 2
+        newButton.frame = NSRect(x: edgeInset, y: buttonY, width: 24, height: 24)
+        newButton.autoresizingMask = [.maxXMargin, .minYMargin]
+        var rightEdge = width - edgeInset
+        for (control, w) in [(underline, CGFloat(28)), (italic, 28), (bold, 28), (larger, 36), (smaller, 36)] {
+            control.frame = NSRect(x: rightEdge - w, y: buttonY, width: w, height: 24)
             control.autoresizingMask = [.minXMargin, .minYMargin]
-            rightEdge -= w + 4
+            rightEdge -= w + controlGap
         }
-        status.frame = NSRect(x: rightEdge - 164, y: height - 31, width: 158, height: 20)
+        status.frame = NSRect(x: rightEdge - 164, y: height - toolbarHeight + 4, width: 158, height: 20)
         status.autoresizingMask = [.minXMargin, .minYMargin]
-        navigationBar.frame = NSRect(x: 0, y: height - toolbarHeight - navigationBarHeight,
-                                     width: width, height: navigationBarHeight)
-        navigationBar.autoresizingMask = [.width, .minYMargin]
-        focusButton.frame = NSRect(x: 8, y: 0, width: 30, height: navigationBarHeight)
-        navigationBar.addSubview(focusButton)
-        folderDivider.boxType = .separator; vertical.boxType = .separator
-        folderButton.title = "+ Folder"
-        for view in [folderButton, search, folderScroll, folderDivider, sidebar, vertical, writing, purgeButton, emptyTrashButton] as [NSView] {
+        navigationBar.autoresizingMask = []
+        navigationBackground.autoresizingMask = []
+        for view in [folderButton, search, focusButton] as [NSView] {
+            view.autoresizingMask = []
+            navigationBar.addSubview(view)
+        }
+        for view in [sidebar, vertical, writing, trashButton, emptyTrashButton, footerRule, toolbarRule, headerRule] as [NSView] {
             // Body frames are managed together, so the Trash footer and focus mode
             // cannot compete with the native autoresizing masks.
             view.autoresizingMask = []
         }
-        let views: [NSView] = leftControls.map { $0.0 as NSView } + formatButtons.map { $0 as NSView }
-            + [status, navigationBar, folderButton, folderScroll, folderDivider, search, sidebar, vertical, writing, purgeButton, emptyTrashButton]
+        let views: [NSView] = [newButton as NSView] + formatButtons.map { $0 as NSView }
+            + [status, navigationBackground, sidebar, writing, vertical, navigationBar, trashButton, emptyTrashButton, footerRule, headerRule, toolbarRule]
         for view in views { view.translatesAutoresizingMaskIntoConstraints = true; root.addSubview(view) }
         layoutBody()
-        folderTable.frame = NSRect(origin: .zero, size: folderScroll.contentSize)
-        folderTable.autoresizingMask = [.width]; folderColumn.width = folderScroll.contentSize.width
         table.frame = NSRect(origin: .zero, size: sidebar.contentSize)
         table.autoresizingMask = [.width]; column.width = sidebar.contentSize.width
         editor.frame = NSRect(origin: .zero, size: writing.contentSize)
@@ -250,39 +270,66 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     private func layoutBody() {
         guard let root = window.contentView else { return }
-        let height = max(0, root.bounds.height - toolbarHeight - navigationBarHeight)
-        let footer: CGFloat = showingTrash ? 38 : 0
+        let bodyHeight = max(0, root.bounds.height - toolbarHeight)
+        let treeHeight = max(0, bodyHeight - navigationBarHeight)
+        let footer: CGFloat = 30
         func place(_ view: NSView, _ rect: NSRect) {
             if view.frame != rect { view.frame = rect }
         }
-        place(folderButton, NSRect(x: 10, y: height - 34, width: folderWidth - 20, height: 26))
-        place(search, NSRect(x: folderWidth + 11, y: height - 34, width: sidebarWidth - 20, height: 26))
-        place(folderScroll, NSRect(x: 0, y: 0, width: folderWidth, height: max(0, height - 42)))
-        place(folderDivider, NSRect(x: folderWidth, y: 0, width: 1, height: height))
-        place(sidebar, NSRect(x: folderWidth + 1, y: footer, width: sidebarWidth, height: max(0, height - 42 - footer)))
-        place(vertical, NSRect(x: folderWidth + sidebarWidth + 1, y: 0, width: 1, height: height))
+        // The header belongs to the explorer, not to a second full-window toolbar.
+        // In focus mode only a small restore control remains above the editor.
+        let headerY = (navigationBarHeight - headerControlHeight) / 2
+        let folderWidth: CGFloat = 26
+        let toggleWidth: CGFloat = 26
+        let toggleX = sidebarWidth - edgeInset - toggleWidth
+        let searchX = edgeInset + folderWidth + controlGap
+        let searchWidth = toggleX - controlGap - searchX
+        place(toolbarRule, NSRect(x: 0, y: bodyHeight, width: root.bounds.width, height: 1))
+        place(headerRule, NSRect(x: 0, y: treeHeight, width: sidebarWidth, height: 1))
+        headerRule.isHidden = focused
+        place(navigationBackground, NSRect(x: 0, y: 0, width: sidebarWidth, height: bodyHeight))
+        navigationBackground.isHidden = focused
+        place(navigationBar, NSRect(x: 0, y: treeHeight,
+                                    width: focused ? root.bounds.width : sidebarWidth,
+                                    height: navigationBarHeight))
+        paint(navigationBar, focused ? theme.palette.paper : theme.palette.navigation)
+        place(folderButton, NSRect(x: edgeInset, y: headerY, width: folderWidth, height: headerControlHeight))
+        place(search, NSRect(x: searchX, y: headerY, width: searchWidth, height: headerControlHeight))
+        place(focusButton, NSRect(x: focused ? edgeInset : toggleX, y: headerY,
+                                  width: toggleWidth, height: headerControlHeight))
+        place(sidebar, NSRect(x: 0, y: footer, width: sidebarWidth, height: max(0, treeHeight - footer)))
+        place(vertical, NSRect(x: sidebarWidth, y: 0, width: 1, height: bodyHeight))
         let x: CGFloat = focused ? 0 : navigationWidth
-        place(writing, NSRect(x: x, y: 0, width: max(0, root.bounds.width - x), height: height))
-        place(purgeButton, NSRect(x: folderWidth + 8, y: 6, width: 105, height: 26))
-        place(emptyTrashButton, NSRect(x: folderWidth + 119, y: 6, width: sidebarWidth - 126, height: 26))
+        place(writing, NSRect(x: x, y: 0, width: max(0, root.bounds.width - x),
+                              height: focused ? treeHeight : bodyHeight))
+        let footerY = (footer - 24) / 2
+        place(footerRule, NSRect(x: 0, y: footer - 1, width: sidebarWidth, height: 1))
+        footerRule.isHidden = focused
+        place(trashButton, NSRect(x: sidebarWidth - edgeInset - 24, y: footerY, width: 24, height: 24))
+        place(emptyTrashButton, NSRect(x: edgeInset, y: footerY, width: 112, height: 24))
     }
 
     func windowDidResize(_ notification: Notification) { layoutBody() }
 
     private func paint(_ view: NSView, _ color: NSColor) {
-        view.wantsLayer = true
-        view.layer?.backgroundColor = color.cgColor
+        if !view.wantsLayer { view.wantsLayer = true }
+        if view.layer?.backgroundColor != color.cgColor { view.layer?.backgroundColor = color.cgColor }
     }
 
     private func applyTheme() {
         let palette = theme.palette
         window.backgroundColor = palette.chrome
         if let root = window.contentView { paint(root, palette.chrome) }
-        paint(navigationBar, palette.strip)
-        for scroll in [folderScroll, sidebar] {
+        paint(navigationBar, focused ? palette.paper : palette.navigation)
+        paint(navigationBackground, palette.navigation)
+        paint(vertical, palette.strip)
+        paint(toolbarRule, palette.strip)
+        paint(headerRule, palette.strip)
+        paint(footerRule, palette.strip)
+        trashButton.contentTintColor = showingTrash ? palette.accent : .secondaryLabelColor
+        for scroll in [sidebar] {
             scroll.drawsBackground = true; scroll.backgroundColor = palette.navigation
         }
-        folderTable.backgroundColor = palette.navigation
         table.backgroundColor = palette.navigation
         writing.drawsBackground = true; writing.backgroundColor = palette.paper
         editor.backgroundColor = palette.paper
@@ -290,20 +337,31 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         editor.selectedTextAttributes = [.backgroundColor: palette.selection, .foregroundColor: NSColor.textColor]
         updateFocusGlyph()
         // Change only row decoration; do not reload the editor or its undo state.
-        for list in [folderTable, table] {
+        for list in [table] {
             list.enumerateAvailableRowViews { row, _ in
                 if let row = row as? NotebookRowView {
                     row.selectionColor = palette.selection; row.needsDisplay = true
                 }
             }
         }
+        for index in 0..<table.numberOfRows {
+            guard let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) else { continue }
+            for guide in cell.subviews where guide.identifier?.rawValue == "indentGuide" {
+                paint(guide, palette.strip.withAlphaComponent(0.75))
+            }
+        }
+    }
+
+    private func symbolImage(_ name: String, size: CGFloat = 14, weight: NSFont.Weight = .medium) -> NSImage? {
+        NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(
+            NSImage.SymbolConfiguration(pointSize: size, weight: weight))
     }
 
     private func updateFocusGlyph() {
-        let glyph = focused ? "+" : "−"
-        focusButton.attributedTitle = NSAttributedString(string: glyph, attributes: [
-            .font: NSFont.systemFont(ofSize: 15, weight: .semibold),
-            .foregroundColor: theme.palette.accent])
+        focusButton.image = symbolImage(focused ? "plus" : "minus", size: 12, weight: .semibold)
+        focusButton.title = focused ? "+" : "−"
+        focusButton.imagePosition = focusButton.image == nil ? .noImage : .imageOnly
+        focusButton.contentTintColor = theme.palette.accent
         focusButton.toolTip = focused ? "Show folders and notes" : "Hide folders and notes"
         focusButton.setAccessibilityLabel(focusButton.toolTip ?? "Toggle navigation")
     }
@@ -372,82 +430,197 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         return runs
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int { tableView === folderTable ? scopes.count : visibleNotes.count }
+    private func children(of parent: Scope) -> [Note] {
+        switch parent {
+        case .folder(let id): return store.notes.filter { $0.folderID == id }
+        case .trash: return store.trashedNotes
+        }
+    }
+
+    private func title(of parent: Scope) -> String {
+        switch parent {
+        case .folder(let id): return store.folders.first { $0.id == id }?.name ?? ""
+        case .trash: return "Trash"
+        }
+    }
+
+    private func note(for id: UUID, in parent: Scope) -> Note? {
+        children(of: parent).first { $0.id == id }
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        if tableView === folderTable {
-            guard scopes.indices.contains(row) else { return nil }
-            let name: String, symbol: String
-            switch scopes[row] {
-            case .all: name = "All Notes"; symbol = "note.text"
-            case .trash: name = "Trash"; symbol = "trash"
-            case .folder(let id): name = store.folders.first { $0.id == id }?.name ?? ""; symbol = "folder"
-            }
-            let cell = NSTableCellView()
-            let image = NSImageView()
-            image.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            image.contentTintColor = .secondaryLabelColor
-            let label = NSTextField(labelWithString: name)
-            label.font = .systemFont(ofSize: 14); label.lineBreakMode = .byTruncatingTail
-            for view in [image, label] as [NSView] { view.translatesAutoresizingMaskIntoConstraints = false; cell.addSubview(view) }
-            cell.textField = label
-            NSLayoutConstraint.activate([
-                image.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
-                image.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                image.widthAnchor.constraint(equalToConstant: 17), image.heightAnchor.constraint(equalToConstant: 17),
-                label.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 8),
-                label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
-                label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)])
-            return cell
-        }
-        guard visibleNotes.indices.contains(row) else { return nil }
+        guard rows.indices.contains(row) else { return nil }
         let cell = NSTableCellView()
-        let label = NSTextField(labelWithString: visibleNotes[row].title)
-        label.font = .systemFont(ofSize: 15); label.alignment = .natural; label.lineBreakMode = .byTruncatingTail
-        label.translatesAutoresizingMaskIntoConstraints = false
-        cell.addSubview(label); cell.textField = label
+        let name: String, symbol: String
+        let indent: CGFloat
+        // Reserve the same disclosure slot for folders and files. Every level
+        // moves by one constant step; the outer padding matches the header.
+        let depth = min(rowDepths[row], 10)
+        let base = CGFloat(4) + CGFloat(depth) * treeIndent
+        // Subtle indentation guides, behind the disclosure and label.
+        for level in 0..<depth {
+            let guide = NSView()
+            guide.identifier = NSUserInterfaceItemIdentifier("indentGuide")
+            guide.translatesAutoresizingMaskIntoConstraints = false
+            paint(guide, theme.palette.strip.withAlphaComponent(0.75))
+            cell.addSubview(guide)
+            NSLayoutConstraint.activate([
+                guide.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 11 + CGFloat(level) * treeIndent),
+                guide.topAnchor.constraint(equalTo: cell.topAnchor),
+                guide.bottomAnchor.constraint(equalTo: cell.bottomAnchor),
+                guide.widthAnchor.constraint(equalToConstant: 1)
+            ])
+        }
+        switch rows[row] {
+        case .folder(let parent):
+            name = title(of: parent); indent = base + 16
+            symbol = parent == .trash ? "trash" : "folder"
+            let disclosure = NSButton(title: "", target: self, action: #selector(toggleDisclosure(_:)))
+            let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let open = query.isEmpty ? expanded.contains(parent) : (parent == .trash) == showingTrash
+            disclosure.image = symbolImage(open ? "chevron.down" : "chevron.right", size: 10, weight: .semibold)
+            disclosure.imagePosition = .imageOnly; disclosure.isBordered = false
+            disclosure.contentTintColor = .secondaryLabelColor
+            disclosure.tag = row
+            disclosure.setAccessibilityLabel((open ? "Collapse " : "Expand ") + name)
+            disclosure.translatesAutoresizingMaskIntoConstraints = false; cell.addSubview(disclosure)
+            NSLayoutConstraint.activate([
+                disclosure.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: base),
+                disclosure.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                disclosure.widthAnchor.constraint(equalToConstant: 16),
+                disclosure.heightAnchor.constraint(equalToConstant: 26)])
+        case .note(let id, _):
+            name = noteTitles[id] ?? ""; symbol = "doc.text"; indent = base + 16
+        }
+        let image = NSImageView()
+        image.image = symbolImage(symbol, size: 14, weight: .regular)
+        image.imageScaling = .scaleProportionallyDown
+        image.contentTintColor = .secondaryLabelColor
+        let label = NSTextField(labelWithString: name)
+        label.font = .systemFont(ofSize: 14); label.lineBreakMode = .byTruncatingTail
+        for view in [image, label] as [NSView] { view.translatesAutoresizingMaskIntoConstraints = false; cell.addSubview(view) }
+        cell.textField = label
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
-            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
+            image.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: indent),
+            image.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            image.widthAnchor.constraint(equalToConstant: 16), image.heightAnchor.constraint(equalToConstant: 16),
+            label.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: controlGap),
+            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -edgeInset),
             label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)])
         return cell
     }
 
+    private func expandPath(_ target: Scope) {
+        expanded.insert(target)
+        if case .folder(let id) = target {
+            for folder in store.folderPath(id: id) { expanded.insert(.folder(folder.id)) }
+        }
+    }
+
+    private func isInside(_ target: Scope, ancestor: Scope) -> Bool {
+        if target == ancestor { return true }
+        guard case .folder(let id) = target, case .folder(let parentID) = ancestor else { return false }
+        return store.folderPath(id: id).contains { $0.id == parentID }
+    }
+
+    @objc private func toggleDisclosure(_ sender: NSButton) {
+        guard rows.indices.contains(sender.tag), case .folder(let parent) = rows[sender.tag], saveNotes() else { return }
+        // Search temporarily expands matching groups. Leave search to collapse one.
+        let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wasOpen = query.isEmpty ? expanded.contains(parent) : (parent == .trash) == showingTrash
+        search.stringValue = ""
+        if wasOpen {
+            expanded.remove(parent)
+            if isInside(scope, ancestor: parent) { scope = parent; clearEditor() }
+        } else { expandPath(parent) }
+        refreshNotes(preferredID: selectedID)
+    }
+
+    @objc private func showExplorerMenu(_ sender: Any?) {
+        openExplorerMenu(at: table.clickedRow)
+    }
+
+    private func openExplorerMenu(at index: Int) {
+        guard rows.indices.contains(index), saveNotes() else { return }
+        let item = rows[index]
+        // Resolve the clicked identity before selection can expand/reload the tree.
+        if table.selectedRow != index {
+            table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+        }
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector) {
+            let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            entry.target = self
+        }
+        switch item {
+        case .folder(.folder(let id)):
+            guard scope == .folder(id), selectedID == nil else { return }
+            add("New Note", #selector(newNote(_:)))
+            add("New Subfolder…", #selector(newSubfolder(_:)))
+            menu.addItem(.separator())
+            add("Rename…", #selector(renameFolder(_:)))
+        case .folder(.trash): return
+        case .note(let id, let parent):
+            guard selectedID == id, scope == parent else { return }
+            if parent == .trash {
+                add("Restore", #selector(changeTrashState(_:)))
+                add("Delete Permanently…", #selector(deletePermanently(_:)))
+            } else {
+                add("Rename…", #selector(renameNote(_:)))
+                add("Move to Folder…", #selector(moveNote(_:)))
+                menu.addItem(.separator())
+                add("Move to Trash", #selector(changeTrashState(_:)))
+            }
+        }
+        guard let currentRow = rows.firstIndex(of: item) else { return }
+        let rect = table.rect(ofRow: currentRow)
+        menu.popUp(positioning: nil, at: NSPoint(x: 24, y: rect.maxY), in: table)
+    }
+
+    @objc func toggleTrash(_ sender: Any?) {
+        guard saveNotes() else { return }
+        if focused { toggleFocus(nil) }
+        let wasTrash = showingTrash
+        if !wasTrash { lastFolder = scope; lastNoteID = selectedID }
+        clearEditor()
+        search.stringValue = ""
+        if wasTrash {
+            scope = lastFolder ?? .folder(store.defaultFolderID)
+            expandPath(scope)
+            refreshNotes(preferredID: lastNoteID)
+        } else {
+            scope = .trash
+            refreshNotes(preferredID: nil)
+        }
+    }
+
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !loadingNote else { return }
-        if let source = notification.object as? NSTableView, source === folderTable {
-            let row = folderTable.selectedRow
-            guard scopes.indices.contains(row), saveNotes() else { refreshScopes(); return }
-            scope = scopes[row]; search.stringValue = ""
-            refreshNotes(preferredID: selectedID)
-            return
-        }
         let row = table.selectedRow
-        guard saveNotes() else {
-            if let id = selectedID, let old = visibleNotes.firstIndex(where: { $0.id == id }) { selectNote(at: old) }
-            return
+        guard saveNotes() else { refreshNotes(preferredID: selectedID); return }
+        guard rows.indices.contains(row) else { clearEditor(); return }
+        switch rows[row] {
+        case .folder(let parent):
+            if (parent == .trash) != showingTrash { search.stringValue = "" }
+            scope = parent
+            expandPath(parent)
+            clearEditor()
+            refreshNotes(preferredID: nil)
+        case .note(let id, let parent):
+            scope = parent
+            expandPath(parent)
+            loadNote(id, in: parent)
         }
-        if row >= 0 { loadNote(at: row) } else { clearEditor() }
     }
 
-    private func selectNote(at row: Int) {
-        guard visibleNotes.indices.contains(row) else { return }
-        loadingNote = true
-        if table.selectedRow != row {
-            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-            table.scrollRowToVisible(row)
-        }
-        loadingNote = false
-        loadNote(at: row)
-    }
-
-    private func loadNote(at row: Int) {
-        guard visibleNotes.indices.contains(row) else { return }
-        let note = visibleNotes[row]
+    private func loadNote(_ id: UUID, in parent: Scope) {
+        guard let note = note(for: id, in: parent) else { clearEditor(); return }
         guard selectedID != note.id else { updateControls(); return }
         loadingNote = true
         selectedID = note.id
-        editor.isEditable = !showingTrash
+        editor.isEditable = parent != .trash
         editor.textStorage?.setAttributedString(styledText(note))
         editor.undoManager?.removeAllActions()
         editor.setSelectedRange(NSRange(location: 0, length: 0))
@@ -464,47 +637,90 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         loadingNote = false; updateControls()
     }
 
-    private func refreshScopes() {
-        let previous = loadingNote
-        loadingNote = true
-        scopes = [.all] + store.folders.map { .folder($0.id) } + [.trash]
-        folderTable.reloadData()
-        folderTable.selectRowIndexes(IndexSet(integer: scopes.firstIndex(of: scope) ?? 0), byExtendingSelection: false)
-        loadingNote = previous
-    }
-
     private func refreshNotes(preferredID: UUID?, keepEditedMatch: Bool = false) {
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let source: [Note]
-        switch scope {
-        case .all: source = store.notes
-        case .folder(let id): source = store.notes.filter { $0.folderID == id }
-        case .trash: source = store.trashedNotes
-        }
-        let newRows = source.filter { note in
+        let active = store.notes
+        let trash = store.trashedNotes
+        let groups = Dictionary(grouping: active, by: \.folderID)
+        let folders = store.folders
+        let subfolders = Dictionary(grouping: folders, by: \.parentID)
+        noteTitles = Dictionary(uniqueKeysWithValues: (active + trash).map { ($0.id, $0.title) })
+        var next: [ExplorerRow] = []
+        var depths: [Int] = []
+        func append(_ row: ExplorerRow, depth: Int) { next.append(row); depths.append(depth) }
+        func matches(_ note: Note) -> Bool {
             query.isEmpty || note.text.localizedCaseInsensitiveContains(query) || note.title.localizedCaseInsensitiveContains(query)
                 || (keepEditedMatch && note.id == preferredID)
         }
-        let sameOrder = newRows.map(\.id) == visibleNotes.map(\.id)
-        visibleNotes = newRows
+        // Search keeps ancestor folders visible and temporarily expands the tree.
+        var roots = subfolders[nil] ?? []
+        if let index = roots.firstIndex(where: { $0.id == store.defaultFolderID }) {
+            let first = roots.remove(at: index)
+            roots.insert(first, at: 0)
+        }
+        enum Pending { case folder(Folder, Int), note(Note, Scope, Int) }
+        var stack: [Pending] = roots.reversed().map { .folder($0, 0) }
+        while !showingTrash, let entry = stack.popLast() {
+            switch entry {
+            case .folder(let folder, let depth):
+                let parent = Scope.folder(folder.id)
+                append(.folder(parent), depth: depth)
+                if expanded.contains(parent) || (!query.isEmpty && !showingTrash) {
+                    for note in (groups[folder.id] ?? []).filter({ matches($0) }).reversed() {
+                        if query.isEmpty || !showingTrash { stack.append(.note(note, parent, depth + 1)) }
+                    }
+                    for child in (subfolders[folder.id] ?? []).reversed() { stack.append(.folder(child, depth + 1)) }
+                }
+            case .note(let note, let parent, let depth): append(.note(note.id, parent), depth: depth)
+            }
+        }
+        if showingTrash {
+            for note in trash.filter({ matches($0) }) { append(.note(note.id, .trash), depth: 0) }
+        }
+        let unchanged = rows == next && rowDepths == depths
+        rows = next
+        rowDepths = depths
         loadingNote = true
-        if sameOrder {
-            for (row, note) in visibleNotes.enumerated() {
-                (table.view(atColumn: 0, row: row, makeIfNecessary: false) as? NSTableCellView)?.textField?.stringValue = note.title
+        if unchanged {
+            for (index, item) in rows.enumerated() {
+                let label = (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NSTableCellView)?.textField
+                switch item {
+                case .folder(let parent): label?.stringValue = title(of: parent)
+                case .note(let id, _): label?.stringValue = noteTitles[id] ?? ""
+                }
+            }
+            // Update disclosure indicators even for empty folders.
+            for (index, item) in rows.enumerated() {
+                guard case .folder(let parent) = item,
+                      let view = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NSTableCellView,
+                      let button = view.subviews.compactMap({ $0 as? NSButton }).first else { continue }
+                let open = query.isEmpty ? expanded.contains(parent) : (parent == .trash) == showingTrash
+                button.image = symbolImage(open ? "chevron.down" : "chevron.right", size: 10, weight: .semibold)
+                button.setAccessibilityLabel((open ? "Collapse " : "Expand ") + title(of: parent))
             }
         } else { table.reloadData() }
-        loadingNote = false
-        if let id = preferredID, let row = visibleNotes.firstIndex(where: { $0.id == id }) { selectNote(at: row) }
-        else if !visibleNotes.isEmpty { selectNote(at: 0) }
-        else { loadingNote = true; table.deselectAll(nil); loadingNote = false; clearEditor() }
+        if let id = preferredID, let index = rows.firstIndex(where: { if case .note(let value, _) = $0 { return value == id }; return false }),
+           case .note(_, let parent) = rows[index] {
+            scope = parent
+            table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+            if !unchanged { table.scrollRowToVisible(index) }
+            loadingNote = false
+            loadNote(id, in: parent)
+        } else {
+            if let index = rows.firstIndex(of: .folder(scope)) {
+                table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+            } else { table.deselectAll(nil) }
+            loadingNote = false
+            clearEditor()
+        }
         updateControls()
     }
 
     @objc func newNote(_ sender: Any?) {
         guard saveNotes() else { return }
-        if showingTrash { scope = .all; refreshScopes() }
-        let folderID: UUID?
-        if case .folder(let id) = scope { folderID = id } else { folderID = nil }
+        if showingTrash { scope = .folder(store.defaultFolderID) }
+        guard case .folder(let folderID) = scope else { return }
+        expandPath(scope)
         let id = store.createNote(folderID: folderID)
         search.stringValue = ""
         refreshNotes(preferredID: id)
@@ -519,10 +735,13 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
 
     private func updateControls() {
-        trashAction.title = showingTrash ? "Restore" : "Move to Trash"
-        trashAction.isEnabled = selectedID != nil
-        purgeButton.isHidden = !showingTrash || focused
-        purgeButton.isEnabled = showingTrash && selectedID != nil
+        trashButton.isHidden = focused
+        trashButton.title = showingTrash ? "Back" : "Trash"
+        trashButton.image = symbolImage(showingTrash ? "trash.fill" : "trash", size: 14)
+        trashButton.imagePosition = trashButton.image == nil ? .noImage : .imageOnly
+        trashButton.contentTintColor = showingTrash ? theme.palette.accent : .secondaryLabelColor
+        trashButton.toolTip = showingTrash ? "Back to folders" : "Show Trash"
+        trashButton.setAccessibilityLabel(trashButton.toolTip ?? "Trash")
         emptyTrashButton.isHidden = !showingTrash || focused
         emptyTrashButton.isEnabled = !store.trashedNotes.isEmpty
         search.placeholderString = showingTrash ? "Search trash" : "Search notes"
@@ -535,11 +754,14 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     @objc func changeTrashState(_ sender: Any?) {
         guard let id = selectedID, saveNotes() else { return }
         do {
-            if showingTrash { try store.restore(id: id) } else { try store.moveToTrash(id: id) }
+            let wasTrash = showingTrash
+            if wasTrash { try store.restore(id: id) } else { try store.moveToTrash(id: id) }
             search.stringValue = ""
-            // Do not try to save the old editor into a newly restored note.
-            selectedID = nil
-            refreshNotes(preferredID: nil)
+            clearEditor()
+            if wasTrash, let folder = store.notes.first(where: { $0.id == id })?.folderID {
+                scope = .folder(folder); expandPath(scope)
+                refreshNotes(preferredID: id)
+            } else { refreshNotes(preferredID: nil) }
             _ = saveNotes()
         } catch { show(error) }
     }
@@ -580,18 +802,35 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         return field.stringValue
     }
 
-    @objc func newFolder(_ sender: Any?) {
-        guard saveNotes(), let name = prompt(title: "New Folder") else { return }
+    @objc private func showFolderMenu(_ sender: NSButton) {
+        let menu = NSMenu()
+        let root = menu.addItem(withTitle: "New Folder…", action: #selector(newFolder(_:)), keyEquivalent: "")
+        root.target = self
+        let child = menu.addItem(withTitle: "New Subfolder…", action: #selector(newSubfolder(_:)), keyEquivalent: "")
+        child.target = self
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY + 2), in: sender)
+    }
+
+    @objc func newFolder(_ sender: Any?) { createFolder(parentID: nil) }
+
+    @objc func newSubfolder(_ sender: Any?) {
+        guard case .folder(let id) = scope else { return }
+        createFolder(parentID: id)
+    }
+
+    private func createFolder(parentID: UUID?) {
+        let detail = parentID.map { "Inside " + store.folderPath(id: $0).map(\.name).joined(separator: " / ") } ?? "At the top level"
+        guard saveNotes(), let name = prompt(title: parentID == nil ? "New Folder" : "New Subfolder", detail: detail) else { return }
         do {
-            let id = try store.createFolder(name: name)
-            scope = .folder(id); search.stringValue = ""; refreshScopes(); refreshNotes(preferredID: nil)
+            let id = try store.createFolder(name: name, parentID: parentID)
+            scope = .folder(id); expandPath(scope); search.stringValue = ""; refreshNotes(preferredID: nil)
         } catch { show(error) }
     }
 
     @objc func renameFolder(_ sender: Any?) {
         guard case .folder(let id) = scope, let folder = store.folders.first(where: { $0.id == id }),
               saveNotes(), let name = prompt(title: "Rename Folder", initial: folder.name) else { return }
-        do { try store.renameFolder(id: id, name: name); refreshScopes() } catch { show(error) }
+        do { try store.renameFolder(id: id, name: name); refreshNotes(preferredID: selectedID) } catch { show(error) }
     }
 
     @objc func renameNote(_ sender: Any?) {
@@ -605,18 +844,17 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let folders = store.folders
         let alert = NSAlert(); alert.messageText = "Move Note"; alert.informativeText = "Choose a folder."
         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 300, height: 28), pullsDown: false)
-        picker.addItem(withTitle: "No Folder")
-        for folder in folders { picker.addItem(withTitle: folder.name) }
-        if let folderID = note.folderID, let index = folders.firstIndex(where: { $0.id == folderID }) { picker.selectItem(at: index + 1) }
+        for folder in folders { picker.addItem(withTitle: store.folderPath(id: folder.id).map(\.name).joined(separator: " / ")) }
+        if let folderID = note.folderID, let index = folders.firstIndex(where: { $0.id == folderID }) { picker.selectItem(at: index) }
         alert.accessoryView = picker; alert.addButton(withTitle: "Move"); alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let index = picker.indexOfSelectedItem
-        guard index >= 0, index <= folders.count else { return }
-        let destination: UUID? = index == 0 ? nil : folders[index - 1].id
+        guard folders.indices.contains(index) else { return }
+        let destination = folders[index].id
         do {
             try store.moveNote(id: id, to: destination)
-            scope = destination.map { .folder($0) } ?? .all
-            search.stringValue = ""; refreshScopes(); refreshNotes(preferredID: id)
+            scope = .folder(destination); expandPath(scope)
+            search.stringValue = ""; refreshNotes(preferredID: id)
         } catch { show(error) }
     }
 
@@ -634,7 +872,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     @objc func toggleFocus(_ sender: Any?) {
         focused.toggle()
-        for view in [sidebar, vertical, search, folderScroll, folderDivider, folderButton] as [NSView] { view.isHidden = focused }
+        for view in [sidebar, vertical, search, folderButton] as [NSView] { view.isHidden = focused }
         updateFocusGlyph()
         updateControls()
         window.makeFirstResponder(editor)
@@ -749,7 +987,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             return true
         case #selector(renameNote(_:)), #selector(moveNote(_:)), #selector(boldText(_:)), #selector(italicText(_:)), #selector(underlineText(_:)), #selector(smallerText(_:)), #selector(largerText(_:)):
             return selectedID != nil && !showingTrash
-        case #selector(renameFolder(_:)):
+        case #selector(renameFolder(_:)), #selector(newSubfolder(_:)):
             if case .folder = scope { return true }; return false
         case #selector(deletePermanently(_:)):
             return showingTrash && selectedID != nil

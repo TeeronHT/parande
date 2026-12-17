@@ -19,7 +19,11 @@ struct NoteStoreTests {
         try original.write(to: file)
         var store = try NoteStore(directory: folder)
         precondition(store.notes.count == 1 && store.notes[0].text == old.text)
+        let startupID = store.defaultFolderID
+        precondition(store.folders.count == 1 && store.folders[0].name == "Notes")
+        precondition(store.notes[0].folderID == startupID)
         let id = store.createNote()
+        precondition(store.notes.first(where: { $0.id == id })?.folderID == startupID)
         try store.update(id: id, text: "English and فارسی")
         try store.save()
         let backupDir = folder.appendingPathComponent("Backups")
@@ -43,7 +47,7 @@ struct NoteStoreTests {
         // Folder and formatting metadata are stored in the same atomic library.
         let family = try store.createFolder(name: "  خانواده  ")
         let empty = try store.createFolder(name: "Empty folder")
-        precondition(store.folders.count == 2)
+        precondition(store.folders.count == 3)
         do {
             _ = try store.createFolder(name: "empty FOLDER")
             fatalError("Duplicate folder name accepted")
@@ -73,7 +77,9 @@ struct NoteStoreTests {
         precondition(store.notes.first { $0.id == rich }?.title == content)
         try store.moveNote(id: rich, to: nil)
         store = try NoteStore(directory: folder)
-        precondition(store.notes.first { $0.id == rich }?.folderID == nil)
+        precondition(store.notes.first { $0.id == rich }?.folderID == startupID)
+        precondition(store.defaultFolderID == startupID)
+        precondition((store.notes + store.trashedNotes).allSatisfy { $0.folderID != nil })
         precondition(!Note.validStyles([TextStyleRun(location: 5, length: 1, bold: true)], in: content))
         do {
             try store.update(id: rich, text: content, styles: [TextStyleRun(location: 999, length: 1, bold: true)])
@@ -122,6 +128,80 @@ struct NoteStoreTests {
         try store.purgeTrash(ids: Set(store.trashedNotes.map(\.id)))
         store = try NoteStore(directory: folder)
         precondition(store.trashedNotes.isEmpty && !store.notes.isEmpty)
+        // The default folder survives a rename and restart without being recreated.
+        try store.renameFolder(id: startupID, name: "Journal")
+        store = try NoteStore(directory: folder)
+        precondition(store.defaultFolderID == startupID)
+        precondition(store.folders.count == 3 && store.folders.contains { $0.id == startupID && $0.name == "Journal" })
+        // Migrate a versioned library with pre-existing folders and trashed unfiled notes.
+        let migrationDir = folder.appendingPathComponent("migration")
+        try FileManager.default.createDirectory(at: migrationDir, withIntermediateDirectories: true)
+        let existingNotes = Folder(name: "Notes")
+        let existingOther = Folder(name: "Family")
+        let unfiled = Note(text: "Unfiled")
+        var deletedUnfiled = Note(text: "Deleted")
+        deletedUnfiled.deletedAt = Date()
+        let filed = Note(text: "Already filed", folderID: existingOther.id)
+        let oldVersion = NoteLibrary(notes: [unfiled, deletedUnfiled, filed], folders: [existingNotes, existingOther])
+        try JSONEncoder().encode(oldVersion).write(to: migrationDir.appendingPathComponent("notes.json"))
+        let migrated = try NoteStore(directory: migrationDir)
+        precondition(migrated.defaultFolderID == existingNotes.id && migrated.folders.count == 2)
+        precondition(migrated.notes.first { $0.id == unfiled.id }?.folderID == existingNotes.id)
+        precondition(migrated.notes.first { $0.id == filed.id }?.folderID == existingOther.id)
+        precondition(migrated.trashedNotes.first { $0.id == deletedUnfiled.id }?.folderID == existingNotes.id)
+        // Nested folders: root/sibling semantics, scoped names, restart,
+        // note movement, backup redaction and malformed hierarchy rejection.
+        let nestedDir = folder.appendingPathComponent("nested")
+        var nested = try NoteStore(directory: nestedDir)
+        let rootID = nested.defaultFolderID
+        let rootSibling = try nested.createFolder(name: "Family")
+        let childID = try nested.createFolder(name: "Family", parentID: rootID)
+        let grandchildID = try nested.createFolder(name: "Childhood", parentID: childID)
+        _ = try nested.createFolder(name: "Childhood", parentID: rootSibling)
+        do {
+            _ = try nested.createFolder(name: "family", parentID: rootID)
+            fatalError("Duplicate sibling accepted")
+        } catch { }
+        do {
+            _ = try nested.createFolder(name: "Invalid", parentID: UUID())
+            fatalError("Missing parent accepted")
+        } catch { }
+        try nested.renameFolder(id: childID, name: "Memories")
+        precondition(nested.folderPath(id: grandchildID).map(\.name) == ["Notes", "Memories", "Childhood"])
+        let nestedNote = nested.createNote(folderID: grandchildID)
+        try nested.update(id: nestedNote, text: "Nested فارسی")
+        try nested.save()
+        nested = try NoteStore(directory: nestedDir)
+        precondition(nested.folderPath(id: grandchildID).map(\.id) == [rootID, childID, grandchildID])
+        precondition(nested.notes.first(where: { $0.id == nestedNote })?.folderID == grandchildID)
+        try nested.moveNote(id: nestedNote, to: rootSibling)
+        try nested.moveToTrash(id: nestedNote)
+        try nested.restore(id: nestedNote)
+        precondition(nested.notes.first(where: { $0.id == nestedNote })?.folderID == rootSibling)
+        try nested.moveNote(id: nestedNote, to: grandchildID)
+        let nestedFile = nestedDir.appendingPathComponent("notes.json")
+        let nestedHistory = nestedDir.appendingPathComponent("Backups/notes-2000-01-01.json")
+        let snapshot = try Data(contentsOf: nestedFile)
+        try snapshot.write(to: nestedHistory)
+        try nested.moveToTrash(id: nestedNote)
+        try nested.purgeTrash(ids: [nestedNote])
+        let cleaned = try JSONDecoder().decode(NoteLibrary.self, from: Data(contentsOf: nestedHistory))
+        precondition(!cleaned.notes.contains { $0.id == nestedNote })
+        precondition(cleaned.folders.first(where: { $0.id == grandchildID })?.parentID == childID)
+        let valid = try JSONDecoder().decode(NoteLibrary.self, from: Data(contentsOf: nestedFile))
+        precondition(valid.version == 2)
+        for badParent in [grandchildID, UUID()] {
+            var malformed = valid
+            malformed.folders[malformed.folders.firstIndex { $0.id == childID }!].parentID = badParent
+            let invalid = try JSONEncoder().encode(malformed)
+            try invalid.write(to: nestedFile)
+            do {
+                _ = try NoteStore(directory: nestedDir)
+                fatalError("Cyclic or orphaned folder accepted")
+            } catch { }
+            let unchanged = try Data(contentsOf: nestedFile)
+            precondition(unchanged == invalid)
+        }
         // A future schema must never be opened or overwritten by this version.
         var unsupported = try JSONDecoder().decode(NoteLibrary.self, from: Data(contentsOf: file))
         unsupported.version = 99
@@ -142,6 +222,6 @@ struct NoteStoreTests {
         } catch { }
         let preserved = try Data(contentsOf: file)
         precondition(preserved == corrupt)
-        print("NoteStore tests passed (legacy migration, folders, titles, formatting, trash, backups, invalid data)")
+        print("NoteStore tests passed (legacy migration, folders, titles, formatting, trash, backups, invalid data, nested folders, invalid hierarchy)")
     }
 }

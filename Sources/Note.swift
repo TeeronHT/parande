@@ -15,10 +15,12 @@ struct TextStyleRun: Codable, Equatable {
 struct Folder: Codable, Identifiable, Equatable {
     let id: UUID
     var name: String
+    var parentID: UUID? = nil
 
-    init(name: String) {
+    init(name: String, parentID: UUID? = nil) {
         id = UUID()
         self.name = name
+        self.parentID = parentID
     }
 }
 
@@ -71,4 +73,6 @@ struct NoteLibrary: Codable, Equatable {
     var version: Int = 1
     var notes: [Note] = []
     var folders: [Folder] = []
+    // Optional for decoding older libraries; normalized on open.
+    var defaultFolderID: UUID? = nil
 }
