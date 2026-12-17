@@ -17,10 +17,11 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
                           backing: .buffered, defer: false)
         super.init()
         window.title = "Yadegar"
-        window.minSize = NSSize(width: 600, height: 400)
         window.isReleasedWhenClosed = false
         window.delegate = self
         buildInterface()
+        window.contentMinSize = NSSize(width: 600, height: 400)
+        window.setContentSize(NSSize(width: 1000, height: 650))
         window.center()
         table.reloadData()
         selectNote(at: 0)
@@ -28,7 +29,8 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
 
     private func buildInterface() {
-        let root = NSView()
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 1000, height: 650))
+        root.autoresizesSubviews = true
         window.contentView = root
 
         let newButton = NSButton(title: "New Note", target: self, action: #selector(newNote(_:)))
@@ -88,34 +90,36 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         horizontal.boxType = .separator
         let vertical = NSBox()
         vertical.boxType = .separator
+        // Use explicit initial frames and AppKit's autoresizing masks.
+        // Coordinates are measured from the bottom-left of the content view.
+        let width = root.bounds.width
+        let height = root.bounds.height
+        let toolbarHeight: CGFloat = 47
+        let sidebarWidth: CGFloat = 225
+        let bodyHeight = height - toolbarHeight
+
+        newButton.frame = NSRect(x: 12, y: height - 38, width: 110, height: 30)
+        newButton.autoresizingMask = [.maxXMargin, .minYMargin]
+        status.frame = NSRect(x: 134, y: height - 31, width: width - 148, height: 20)
+        status.autoresizingMask = [.width, .minYMargin]
+        horizontal.frame = NSRect(x: 0, y: bodyHeight, width: width, height: 1)
+        horizontal.autoresizingMask = [.width, .minYMargin]
+        sidebar.frame = NSRect(x: 0, y: 0, width: sidebarWidth, height: bodyHeight)
+        sidebar.autoresizingMask = [.height]
+        vertical.frame = NSRect(x: sidebarWidth, y: 0, width: 1, height: bodyHeight)
+        vertical.autoresizingMask = [.height]
+        writing.frame = NSRect(x: sidebarWidth + 1, y: 0,
+                               width: width - sidebarWidth - 1, height: bodyHeight)
+        writing.autoresizingMask = [.width, .height]
+
         for view in [newButton, status, horizontal, sidebar, vertical, writing] as [NSView] {
-            view.translatesAutoresizingMaskIntoConstraints = false
+            view.translatesAutoresizingMaskIntoConstraints = true
             root.addSubview(view)
         }
-        NSLayoutConstraint.activate([
-            newButton.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
-            newButton.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
-            newButton.heightAnchor.constraint(equalToConstant: 30),
-            status.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            status.leadingAnchor.constraint(greaterThanOrEqualTo: newButton.trailingAnchor, constant: 12),
-            status.centerYAnchor.constraint(equalTo: newButton.centerYAnchor),
-            horizontal.topAnchor.constraint(equalTo: newButton.bottomAnchor, constant: 8),
-            horizontal.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            horizontal.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            horizontal.heightAnchor.constraint(equalToConstant: 1),
-            sidebar.topAnchor.constraint(equalTo: horizontal.bottomAnchor),
-            sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            sidebar.widthAnchor.constraint(equalToConstant: 225),
-            vertical.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
-            vertical.widthAnchor.constraint(equalToConstant: 1),
-            vertical.topAnchor.constraint(equalTo: sidebar.topAnchor),
-            vertical.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor),
-            writing.leadingAnchor.constraint(equalTo: vertical.trailingAnchor),
-            writing.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            writing.topAnchor.constraint(equalTo: sidebar.topAnchor),
-            writing.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor)
-        ])
+        table.frame = NSRect(origin: .zero, size: sidebar.contentSize)
+        table.autoresizingMask = [.width]
+        column.width = sidebar.contentSize.width
+        editor.frame = NSRect(origin: .zero, size: writing.contentSize)
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { store.notes.count }
