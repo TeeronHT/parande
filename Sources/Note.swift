@@ -5,6 +5,7 @@ struct Note: Codable, Identifiable {
     var text: String
     let createdAt: Date
     var modifiedAt: Date
+    var deletedAt: Date? = nil
 
     init(text: String = "") {
         id = UUID()
