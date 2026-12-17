@@ -85,6 +85,21 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     private var saveFailed = false
     private let sidebar = NSScrollView()
     private let writing = NSScrollView()
+    private let gutter = LineNumberGutter()
+    private let tabScroll = NSScrollView()
+    private let tabDocument = NSView()
+    private let tabRule = NSView()
+    private let statusBar = NSView()
+    private let statusRule = NSView()
+    private let workspaceLabel = NSTextField(labelWithString: "Local workspace")
+    private let positionLabel = NSTextField(labelWithString: "")
+    private var lineIndex = EditorLineIndex()
+    private var openTabs: [UUID] = []
+    private var tabSignature: [String] = []
+    private let tabHeight: CGFloat = 30
+    private let statusHeight: CGFloat = 23
+    private var lineNumbers = UserDefaults.standard.object(forKey: "editorLineNumbers") as? Bool ?? true
+    private var monospaced = UserDefaults.standard.object(forKey: "editorMonospaced") as? Bool ?? true
     private let vertical = NSView()
     private let status = NSTextField(labelWithString: "")
     private let focusButton = NSButton(title: "−", target: nil, action: nil)
@@ -102,7 +117,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     private var focused = false
     private var selectedID: UUID?
     private var loadingNote = false
-    private var fontSize: CGFloat = 22
+    private var fontSize: CGFloat = 16
     private let fontSizeKey = "editorFontSize"
     private let sidebarWidth: CGFloat = 290
     private var navigationWidth: CGFloat { sidebarWidth + 1 }
@@ -224,16 +239,32 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         editor.autoresizingMask = [.width]
         editor.textContainer?.widthTracksTextView = true
         editor.textContainer?.containerSize = NSSize(width: 700, height: CGFloat.greatestFiniteMagnitude)
-        editor.textContainerInset = NSSize(width: 24, height: 24)
+        editor.textContainerInset = NSSize(width: 12, height: 16)
         editor.isRichText = true; editor.importsGraphics = false; editor.allowsUndo = true
         editor.isAutomaticQuoteSubstitutionEnabled = false
         editor.isAutomaticDashSubstitutionEnabled = false
         editor.isAutomaticSpellingCorrectionEnabled = false
-        editor.font = .systemFont(ofSize: fontSize); editor.textColor = .textColor
+        editor.font = baseFont(); editor.textColor = .textColor
         editor.backgroundColor = .textBackgroundColor
         editor.defaultParagraphStyle = naturalParagraph()
         editor.typingAttributes = attributes()
         editor.delegate = self
+        gutter.editor = editor
+        gutter.setAccessibilityLabel("Line numbers")
+        writing.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(editorScrolled(_:)),
+            name: NSView.boundsDidChangeNotification, object: writing.contentView)
+        tabScroll.borderType = .noBorder
+        tabScroll.hasHorizontalScroller = true
+        tabScroll.autohidesScrollers = true
+        tabScroll.scrollerStyle = .overlay
+        tabScroll.documentView = tabDocument
+        for label in [workspaceLabel, positionLabel] {
+            label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            label.textColor = .secondaryLabelColor
+            statusBar.addSubview(label)
+        }
+        positionLabel.alignment = .right
 
         let height = root.bounds.height, width = root.bounds.width
         // A single add glyph, with the editing controls anchored to the right.
@@ -260,7 +291,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             view.autoresizingMask = []
         }
         let views: [NSView] = [newButton as NSView] + formatButtons.map { $0 as NSView }
-            + [status, navigationBackground, sidebar, writing, vertical, navigationBar, trashButton, emptyTrashButton, footerRule, headerRule, toolbarRule]
+            + [status, navigationBackground, sidebar, writing, gutter, tabScroll, tabRule, statusBar, statusRule, vertical, navigationBar, trashButton, emptyTrashButton, footerRule, headerRule, toolbarRule]
         for view in views { view.translatesAutoresizingMaskIntoConstraints = true; root.addSubview(view) }
         layoutBody()
         table.frame = NSRect(origin: .zero, size: sidebar.contentSize)
@@ -272,6 +303,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         guard let root = window.contentView else { return }
         let bodyHeight = max(0, root.bounds.height - toolbarHeight)
         let treeHeight = max(0, bodyHeight - navigationBarHeight)
+        let bottom = statusHeight
         let footer: CGFloat = 30
         func place(_ view: NSView, _ rect: NSRect) {
             if view.frame != rect { view.frame = rect }
@@ -287,7 +319,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         place(toolbarRule, NSRect(x: 0, y: bodyHeight, width: root.bounds.width, height: 1))
         place(headerRule, NSRect(x: 0, y: treeHeight, width: sidebarWidth, height: 1))
         headerRule.isHidden = focused
-        place(navigationBackground, NSRect(x: 0, y: 0, width: sidebarWidth, height: bodyHeight))
+        place(navigationBackground, NSRect(x: 0, y: bottom, width: sidebarWidth, height: max(0, bodyHeight - bottom)))
         navigationBackground.isHidden = focused
         place(navigationBar, NSRect(x: 0, y: treeHeight,
                                     width: focused ? root.bounds.width : sidebarWidth,
@@ -297,16 +329,28 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         place(search, NSRect(x: searchX, y: headerY, width: searchWidth, height: headerControlHeight))
         place(focusButton, NSRect(x: focused ? edgeInset : toggleX, y: headerY,
                                   width: toggleWidth, height: headerControlHeight))
-        place(sidebar, NSRect(x: 0, y: footer, width: sidebarWidth, height: max(0, treeHeight - footer)))
-        place(vertical, NSRect(x: sidebarWidth, y: 0, width: 1, height: bodyHeight))
+        place(sidebar, NSRect(x: 0, y: bottom + footer, width: sidebarWidth, height: max(0, treeHeight - bottom - footer)))
+        place(vertical, NSRect(x: sidebarWidth, y: bottom, width: 1, height: max(0, bodyHeight - bottom)))
         let x: CGFloat = focused ? 0 : navigationWidth
-        place(writing, NSRect(x: x, y: 0, width: max(0, root.bounds.width - x),
-                              height: focused ? treeHeight : bodyHeight))
+        let top = focused ? treeHeight : bodyHeight
+        let tabY = max(bottom, top - tabHeight)
+        let editorWidth = max(0, root.bounds.width - x)
+        let gutterWidth: CGFloat = lineNumbers && selectedID != nil ? max(44, CGFloat(String(lineIndex.starts.count).count) * 10 + 18) : 0
+        place(tabScroll, NSRect(x: x, y: tabY, width: editorWidth, height: tabHeight))
+        place(tabRule, NSRect(x: x, y: tabY, width: editorWidth, height: 1))
+        place(gutter, NSRect(x: x, y: bottom, width: gutterWidth, height: max(0, tabY - bottom)))
+        gutter.isHidden = gutterWidth == 0
+        place(writing, NSRect(x: x + gutterWidth, y: bottom, width: max(0, editorWidth - gutterWidth), height: max(0, tabY - bottom)))
+        place(statusBar, NSRect(x: 0, y: 0, width: root.bounds.width, height: statusHeight))
+        place(statusRule, NSRect(x: 0, y: statusHeight - 1, width: root.bounds.width, height: 1))
+        workspaceLabel.frame = NSRect(x: edgeInset, y: 3, width: 190, height: 17)
+        positionLabel.frame = NSRect(x: max(0, root.bounds.width - 320), y: 3, width: 312, height: 17)
+        gutter.needsDisplay = true
         let footerY = (footer - 24) / 2
-        place(footerRule, NSRect(x: 0, y: footer - 1, width: sidebarWidth, height: 1))
+        place(footerRule, NSRect(x: 0, y: bottom + footer - 1, width: sidebarWidth, height: 1))
         footerRule.isHidden = focused
-        place(trashButton, NSRect(x: sidebarWidth - edgeInset - 24, y: footerY, width: 24, height: 24))
-        place(emptyTrashButton, NSRect(x: edgeInset, y: footerY, width: 112, height: 24))
+        place(trashButton, NSRect(x: sidebarWidth - edgeInset - 24, y: bottom + footerY, width: 24, height: 24))
+        place(emptyTrashButton, NSRect(x: edgeInset, y: bottom + footerY, width: 112, height: 24))
     }
 
     func windowDidResize(_ notification: Notification) { layoutBody() }
@@ -326,6 +370,15 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         paint(toolbarRule, palette.strip)
         paint(headerRule, palette.strip)
         paint(footerRule, palette.strip)
+        paint(tabRule, palette.strip)
+        paint(statusRule, palette.strip)
+        paint(statusBar, palette.chrome)
+        paint(gutter, palette.paper)
+        paint(tabDocument, palette.chrome)
+        tabScroll.drawsBackground = true; tabScroll.backgroundColor = palette.chrome
+        gutter.currentColor = palette.accent
+        tabSignature = []
+        refreshTabs()
         trashButton.contentTintColor = showingTrash ? palette.accent : .secondaryLabelColor
         for scroll in [sidebar] {
             scroll.drawsBackground = true; scroll.backgroundColor = palette.navigation
@@ -394,8 +447,13 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         return paragraph
     }
 
+    private func baseFont(bold: Bool = false) -> NSFont {
+        if monospaced { return .monospacedSystemFont(ofSize: fontSize, weight: bold ? .bold : .regular) }
+        return bold ? .boldSystemFont(ofSize: fontSize) : .systemFont(ofSize: fontSize)
+    }
+
     private func attributes(bold: Bool = false, italic: Bool = false, underline: Bool = false) -> [NSAttributedString.Key: Any] {
-        var font = bold ? NSFont.boldSystemFont(ofSize: fontSize) : NSFont.systemFont(ofSize: fontSize)
+        var font = baseFont(bold: bold)
         if italic { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
         return [.font: font, .foregroundColor: NSColor.textColor,
                 .paragraphStyle: naturalParagraph(), .underlineStyle: underline ? NSUnderlineStyle.single.rawValue : 0]
@@ -620,6 +678,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         guard selectedID != note.id else { updateControls(); return }
         loadingNote = true
         selectedID = note.id
+        if parent != .trash && !openTabs.contains(id) { openTabs.append(id) }
         editor.isEditable = parent != .trash
         editor.textStorage?.setAttributedString(styledText(note))
         editor.undoManager?.removeAllActions()
@@ -627,6 +686,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         editor.typingAttributes = attributes()
         editor.scrollRangeToVisible(NSRange(location: 0, length: 0))
         loadingNote = false
+        rebuildLineIndex()
         updateControls()
     }
 
@@ -634,7 +694,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         loadingNote = true; selectedID = nil
         editor.string = ""; editor.undoManager?.removeAllActions(); editor.isEditable = false
         editor.typingAttributes = attributes()
-        loadingNote = false; updateControls()
+        loadingNote = false; rebuildLineIndex(); updateControls()
     }
 
     private func refreshNotes(preferredID: UUID?, keepEditedMatch: Bool = false) {
@@ -730,6 +790,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     func textDidChange(_ notification: Notification) {
         guard !loadingNote, !showingTrash, let id = selectedID else { return }
         normalizeDisplayFonts()
+        rebuildLineIndex()
         _ = saveNotes()
         refreshNotes(preferredID: id, keepEditedMatch: true)
     }
@@ -748,6 +809,9 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let editing = selectedID != nil && !showingTrash
         for button in formatButtons { button.isHidden = !editing; button.isEnabled = editing }
         status.isHidden = !editing && !saveFailed
+        gutter.active = selectedID != nil
+        refreshTabs()
+        updatePosition()
         layoutBody()
     }
 
@@ -885,12 +949,13 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         fontSize = max(16, min(44, fontSize + delta))
         guard fontSize != old else { return }
         normalizeDisplayFonts()
+        gutter.needsDisplay = true
         UserDefaults.standard.set(Double(fontSize), forKey: fontSizeKey)
     }
 
     // A native undo can reinsert text carrying the former display font size.
     // Normalize sizes without changing stored formatting or creating undo steps.
-    private func normalizeDisplayFonts() {
+    private func normalizeDisplayFonts(forceFamily: Bool = false) {
         let wasLoading = loadingNote
         loadingNote = true
         defer { loadingNote = wasLoading }
@@ -898,8 +963,11 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             var replacements: [(NSRange, NSFont)] = []
             storage.enumerateAttribute(.font, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
                 let font = value as? NSFont ?? .systemFont(ofSize: self.fontSize)
-                if value == nil || font.pointSize != self.fontSize {
-                    replacements.append((range, NSFontManager.shared.convert(font, toSize: self.fontSize)))
+                if forceFamily || value == nil || font.pointSize != self.fontSize {
+                    let mask = NSFontManager.shared.traits(of: font)
+                    var replacement = self.baseFont(bold: mask.contains(.boldFontMask))
+                    if mask.contains(.italicFontMask) { replacement = NSFontManager.shared.convert(replacement, toHaveTrait: .italicFontMask) }
+                    replacements.append((range, replacement))
                 }
             }
             if !replacements.isEmpty {
@@ -909,9 +977,125 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             }
         }
         let (b, i, u) = traits(editor.typingAttributes)
-        if (editor.typingAttributes[.font] as? NSFont)?.pointSize != fontSize {
+        if forceFamily || (editor.typingAttributes[.font] as? NSFont)?.pointSize != fontSize {
             editor.typingAttributes = attributes(bold: b, italic: i, underline: u)
         }
+    }
+
+    @objc func toggleLineNumbers(_ sender: Any?) {
+        lineNumbers.toggle()
+        UserDefaults.standard.set(lineNumbers, forKey: "editorLineNumbers")
+        layoutBody()
+    }
+
+    @objc func toggleMonospaced(_ sender: Any?) {
+        monospaced.toggle()
+        UserDefaults.standard.set(monospaced, forKey: "editorMonospaced")
+        normalizeDisplayFonts(forceFamily: true)
+        gutter.needsDisplay = true
+    }
+
+    private func rebuildLineIndex() {
+        lineIndex.reset(editor.string)
+        gutter.index = lineIndex
+        updatePosition()
+    }
+
+    private func updatePosition() {
+        guard selectedID != nil else { positionLabel.stringValue = ""; return }
+        let position = lineIndex.location(at: editor.selectedRange().location)
+        positionLabel.stringValue = "Ln \(position.line), Col \(position.column)    UTF-8" + (showingTrash ? "    Read only" : "")
+        gutter.needsDisplay = true
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        if !loadingNote { updatePosition() }
+    }
+
+    @objc private func editorScrolled(_ notification: Notification) { gutter.needsDisplay = true }
+
+    // Tabs are navigation state only. The one editor and NoteStore remain the
+    // only owners of text and undo state; switching always flushes edits first.
+    private func refreshTabs() {
+        let notes = store.notes
+        let active = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0.title) })
+        openTabs.removeAll { active[$0] == nil }
+        let ids = showingTrash ? [] : openTabs
+        let signature = [theme.rawValue, selectedID?.uuidString ?? "", showingTrash ? "trash" : "notes"] + ids.map { $0.uuidString + (active[$0] ?? "") }
+        guard signature != tabSignature else { return }
+        tabSignature = signature
+        for view in tabDocument.subviews { view.removeFromSuperview() }
+        var x: CGFloat = 0
+        var selectedFrame: NSRect?
+        for (i, id) in ids.enumerated() {
+            let title = active[id] ?? "Note"
+            let labelFont = NSFont.systemFont(ofSize: 12)
+            let width = min(220, max(105, (title as NSString).size(withAttributes: [.font: labelFont]).width + 52))
+            let tab = NSView(frame: NSRect(x: x, y: 0, width: width, height: tabHeight))
+            let isSelected = id == selectedID
+            paint(tab, isSelected ? theme.palette.paper : theme.palette.chrome)
+            let glyph = NSImageView(frame: NSRect(x: 9, y: 8, width: 14, height: 14))
+            glyph.image = symbolImage("doc.text", size: 12, weight: .regular)
+            glyph.contentTintColor = .secondaryLabelColor
+            tab.addSubview(glyph)
+            let select = button(title, #selector(selectTab(_:)), hint: title)
+            select.tag = i; select.font = labelFont; select.alignment = .left
+            select.cell?.truncatesLastVisibleLine = true
+            select.frame = NSRect(x: 26, y: 2, width: width - 50, height: tabHeight - 4)
+            tab.addSubview(select)
+            let close = button("×", #selector(closeTab(_:)), hint: "Close " + title)
+            close.tag = i; close.frame = NSRect(x: width - 22, y: 4, width: 20, height: 22)
+            tab.addSubview(close)
+            let border = NSView(frame: NSRect(x: width - 1, y: 0, width: 1, height: tabHeight))
+            paint(border, theme.palette.strip); tab.addSubview(border)
+            if isSelected {
+                let indicator = NSView(frame: NSRect(x: 0, y: tabHeight - 1, width: width, height: 1))
+                paint(indicator, theme.palette.accent); tab.addSubview(indicator)
+                selectedFrame = tab.frame
+            }
+            tabDocument.addSubview(tab)
+            x += width
+        }
+        if showingTrash, let id = selectedID, let note = store.trashedNotes.first(where: { $0.id == id }) {
+            let label = NSTextField(labelWithString: note.title + " — Trash")
+            label.font = .systemFont(ofSize: 12); label.textColor = .secondaryLabelColor
+            label.lineBreakMode = .byTruncatingTail
+            label.frame = NSRect(x: 10, y: 6, width: 290, height: 18)
+            tabDocument.addSubview(label); x = 310
+        }
+        tabDocument.frame = NSRect(x: 0, y: 0, width: max(x, 1), height: tabHeight)
+        if let rect = selectedFrame { tabDocument.scrollToVisible(rect) }
+    }
+
+    @objc private func selectTab(_ sender: NSButton) {
+        guard openTabs.indices.contains(sender.tag) else { return }
+        activateTab(openTabs[sender.tag])
+    }
+
+    private func activateTab(_ id: UUID) {
+        guard saveNotes(), let note = store.notes.first(where: { $0.id == id }), let folder = note.folderID else { return }
+        scope = .folder(folder); expandPath(scope); search.stringValue = ""
+        refreshNotes(preferredID: id)
+        window.makeFirstResponder(editor)
+    }
+
+    @objc private func closeTab(_ sender: NSButton) {
+        guard openTabs.indices.contains(sender.tag) else { return }
+        closeTab(at: sender.tag)
+    }
+
+    @objc func closeCurrentTab(_ sender: Any?) {
+        guard !showingTrash, let id = selectedID, let index = openTabs.firstIndex(of: id) else { return }
+        closeTab(at: index)
+    }
+
+    private func closeTab(at index: Int) {
+        guard openTabs.indices.contains(index), saveNotes() else { return }
+        let id = openTabs.remove(at: index)
+        if selectedID == id {
+            if openTabs.isEmpty { refreshNotes(preferredID: nil) }
+            else { activateTab(openTabs[min(index, openTabs.count - 1)]) }
+        } else { refreshTabs() }
     }
 
     @objc func boldText(_ sender: Any?) { toggleFormat(.bold) }
@@ -982,6 +1166,12 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
+        case #selector(toggleLineNumbers(_:)):
+            menuItem.state = lineNumbers ? .on : .off; return true
+        case #selector(toggleMonospaced(_:)):
+            menuItem.state = monospaced ? .on : .off; return true
+        case #selector(closeCurrentTab(_:)):
+            return !showingTrash && selectedID != nil
         case #selector(changeTheme(_:)):
             menuItem.state = (menuItem.representedObject as? String) == theme.rawValue ? .on : .off
             return true
