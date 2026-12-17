@@ -66,6 +66,29 @@ private final class ExplorerTableView: NSTableView {
     }
 }
 
+// A wider hit region than the visible one-point rule. Window coordinates
+// keep dragging stable while the view itself moves with the sidebar.
+@MainActor
+private final class SidebarResizeHandle: NSView {
+    var onBegin: (() -> Void)?
+    var onDrag: ((CGFloat) -> Void)?
+    var onEnd: (() -> Void)?
+    private var startX: CGFloat = 0
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .resizeLeftRight)
+    }
+    override func mouseDown(with event: NSEvent) {
+        startX = event.locationInWindow.x
+        onBegin?()
+    }
+    override func mouseDragged(with event: NSEvent) {
+        onDrag?(event.locationInWindow.x - startX)
+    }
+    override func mouseUp(with event: NSEvent) { onEnd?() }
+}
+
 @MainActor
 final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextViewDelegate, NSWindowDelegate, NSSearchFieldDelegate, NSMenuItemValidation {
     let window: NSWindow
@@ -122,7 +145,18 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     private var loadingNote = false
     private var fontSize: CGFloat = 16
     private let fontSizeKey = "editorFontSize"
-    private let sidebarWidth: CGFloat = 290
+    private let sidebarResize = SidebarResizeHandle()
+    private let sidebarWidthKey = "workspaceSidebarWidth"
+    private let minSidebarWidth: CGFloat = 220
+    private let maxSidebarWidth: CGFloat = 600
+    private let minEditorWidth: CGFloat = 360
+    private var preferredSidebarWidth: CGFloat = 290
+    private var resizeStartWidth: CGFloat = 290
+    private var sidebarWidth: CGFloat {
+        let available = window.contentView?.bounds.width ?? 1000
+        return min(preferredSidebarWidth, max(minSidebarWidth,
+            min(maxSidebarWidth, available - minEditorWidth - ruleWidth)))
+    }
     private var navigationWidth: CGFloat { sidebarWidth + ruleWidth }
     private let toolbarHeight: CGFloat = 28
     // The Explorer controls and tabs share one header and one bottom rule.
@@ -136,6 +170,9 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     private let headerControlHeight: CGFloat = 24
     private let treeIndent: CGFloat = 16
     private var rowDepths: [Int] = []
+    private let explorerDragType = NSPasteboard.PasteboardType("org.yadegar.workspace-item")
+    private enum DragItem { case folder(UUID), document(UUID) }
+    private struct DropTarget { let item: DragItem; let parentID: UUID? }
     private enum Format { case bold, italic, underline }
 
     init(store: NoteStore) {
@@ -154,6 +191,10 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         if savedSize >= 16 && savedSize <= 44 { fontSize = CGFloat(savedSize) }
         if let value = UserDefaults.standard.string(forKey: themeKey),
            let storedTheme = NotebookTheme(rawValue: value) { theme = storedTheme }
+        let savedWidth = UserDefaults.standard.double(forKey: sidebarWidthKey)
+        if savedWidth.isFinite && savedWidth >= minSidebarWidth && savedWidth <= maxSidebarWidth {
+            preferredSidebarWidth = CGFloat(savedWidth)
+        }
         buildInterface()
         applyTheme()
         window.contentMinSize = NSSize(width: 850, height: 400)
@@ -236,6 +277,25 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         table.dataSource = self; table.delegate = self
         table.target = self; table.doubleAction = #selector(showExplorerMenu(_:))
         table.onContextClick = { [weak self] row in self?.openExplorerMenu(at: row) }
+        table.registerForDraggedTypes([explorerDragType])
+        table.setDraggingSourceOperationMask(.move, forLocal: true)
+        table.setDraggingSourceOperationMask([], forLocal: false)
+        sidebarResize.setAccessibilityLabel("Resize Explorer")
+        sidebarResize.onBegin = { [weak self] in
+            guard let self = self else { return }
+            self.resizeStartWidth = self.sidebarWidth
+        }
+        sidebarResize.onDrag = { [weak self] delta in
+            guard let self = self, let root = self.window.contentView else { return }
+            let maximum = max(self.minSidebarWidth, min(self.maxSidebarWidth,
+                root.bounds.width - self.minEditorWidth - self.ruleWidth))
+            self.preferredSidebarWidth = min(maximum, max(self.minSidebarWidth, self.resizeStartWidth + delta))
+            self.layoutBody()
+        }
+        sidebarResize.onEnd = { [weak self] in
+            guard let self = self else { return }
+            UserDefaults.standard.set(Double(self.preferredSidebarWidth), forKey: self.sidebarWidthKey)
+        }
 
         writing.hasVerticalScroller = true; writing.autohidesScrollers = true
         writing.borderType = .noBorder; writing.documentView = editor
@@ -297,7 +357,7 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             view.autoresizingMask = []
         }
         let views: [NSView] = [newButton as NSView] + formatButtons.map { $0 as NSView }
-            + [status, navigationBackground, sidebar, writing, gutter, tabScroll, statusBar, statusRule, vertical, navigationBar, trashButton, emptyTrashButton, footerRule, headerRule, toolbarRule]
+            + [status, navigationBackground, sidebar, writing, gutter, tabScroll, statusBar, statusRule, vertical, navigationBar, trashButton, emptyTrashButton, footerRule, headerRule, toolbarRule, sidebarResize]
         for view in views { view.translatesAutoresizingMaskIntoConstraints = true; root.addSubview(view) }
         layoutBody()
         table.frame = NSRect(origin: .zero, size: sidebar.contentSize)
@@ -318,11 +378,8 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let tabX = headerWidth + ruleWidth
         let editorX: CGFloat = focused ? 0 : navigationWidth
         let editorWidth = max(0, width - editorX)
-
         func place(_ view: NSView, _ rect: NSRect) {
-            if view.frame != rect {
-                view.frame = rect
-            }
+            if view.frame != rect { view.frame = rect }
         }
 
         let statusWidth: CGFloat = 158
@@ -365,6 +422,10 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         place(vertical, NSRect(x: headerWidth, y: dividerBottom, width: ruleWidth,
                                height: max(0, toolbarBottom - dividerBottom)))
         place(tabScroll, NSRect(x: tabX, y: headerY, width: max(0, width - tabX), height: workspaceHeaderHeight))
+        // Do not intercept header controls or the status bar.
+        place(sidebarResize, NSRect(x: sidebarWidth - 3, y: bottom, width: 7,
+                                    height: max(0, headerBottom - bottom)))
+        sidebarResize.isHidden = focused
 
         let gutterWidth: CGFloat = lineNumbers && isTextFile && selectedID != nil
             ? max(44, CGFloat(String(lineIndex.starts.count).count) * 10 + 18) : 0
@@ -666,6 +727,11 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             add("New Subfolder…", #selector(newSubfolder(_:)))
             menu.addItem(.separator())
             add("Rename…", #selector(renameFolder(_:)))
+            if id != store.defaultFolderID {
+                add("Move Folder…", #selector(moveFolder(_:)))
+                menu.addItem(.separator())
+                add("Delete Folder…", #selector(deleteFolder(_:)))
+            }
         case .folder(.trash): return
         case .note(let id, let parent):
             guard selectedID == id, scope == parent else { return }
@@ -1034,6 +1100,126 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         do { try store.renameFolder(id: id, name: name); refreshNotes(preferredID: selectedID) } catch { show(error) }
     }
 
+    private func selectFolder(_ id: UUID) {
+        scope = .folder(id)
+        expandPath(scope)
+        search.stringValue = ""
+        refreshNotes(preferredID: nil)
+    }
+
+    @objc func moveFolder(_ sender: Any?) {
+        guard selectedID == nil, case .folder(let id) = scope, id != store.defaultFolderID,
+              saveNotes() else { return }
+        var destinations: [UUID?] = []
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 320, height: 28), pullsDown: false)
+        if store.canMoveFolder(id: id, to: nil) {
+            destinations.append(nil); picker.addItem(withTitle: "Top level")
+        }
+        for folder in store.folders where store.canMoveFolder(id: id, to: folder.id) {
+            destinations.append(folder.id)
+            picker.addItem(withTitle: store.folderPath(id: folder.id).map(\.name).joined(separator: " / "))
+        }
+        guard !destinations.isEmpty else {
+            let alert = NSAlert(); alert.messageText = "No available destinations."
+            alert.informativeText = "Create another folder or resolve a duplicate folder name first."
+            alert.runModal(); return
+        }
+        let alert = NSAlert(); alert.messageText = "Move Folder"
+        alert.informativeText = "All nested folders and documents will move with it."
+        alert.accessoryView = picker
+        alert.addButton(withTitle: "Move"); alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn,
+              destinations.indices.contains(picker.indexOfSelectedItem) else { return }
+        do {
+            try store.moveFolder(id: id, to: destinations[picker.indexOfSelectedItem])
+            selectFolder(id)
+        } catch { show(error) }
+    }
+
+    @objc func deleteFolder(_ sender: Any?) {
+        guard selectedID == nil, case .folder(let id) = scope, id != store.defaultFolderID,
+              saveNotes(), let folder = store.folders.first(where: { $0.id == id }) else { return }
+        let subtree = store.folderSubtree(id: id)
+        let count = store.notes.filter { $0.folderID.map { subtree.contains($0) } ?? false }.count
+        let alert = NSAlert(); alert.alertStyle = .warning
+        alert.messageText = "Delete “\(folder.name)” and its subfolders?"
+        alert.informativeText = "\(count) active documents will move to Trash. The folder structure will be removed. Documents from these folders can be restored to the default Notes folder, but the folder hierarchy itself cannot be restored. Previously trashed documents will remain in Trash."
+        alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Delete Folder")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        do {
+            try store.deleteFolder(id: id)
+            for removed in subtree { expanded.remove(.folder(removed)) }
+            selectFolder(folder.parentID ?? store.defaultFolderID)
+        } catch { show(error) }
+    }
+
+    // Internal drags carry a stable identifier, never a row index or path.
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        guard !showingTrash, rows.indices.contains(row) else { return nil }
+        let payload: String
+        switch rows[row] {
+        case .folder(.folder(let id)) where id != store.defaultFolderID: payload = "folder:" + id.uuidString
+        case .note(let id, .folder(_)): payload = "document:" + id.uuidString
+        default: return nil
+        }
+        let item = NSPasteboardItem()
+        item.setString(payload, forType: explorerDragType)
+        return item
+    }
+
+    private func dropTarget(_ info: NSDraggingInfo, row: Int,
+                            operation: NSTableView.DropOperation) -> DropTarget? {
+        guard !showingTrash, let source = info.draggingSource as? NSTableView, source === table,
+              let items = info.draggingPasteboard.pasteboardItems, items.count == 1,
+              let payload = items[0].string(forType: explorerDragType) else { return nil }
+        let fields = payload.split(separator: ":", maxSplits: 1)
+        guard fields.count == 2, let id = UUID(uuidString: String(fields[1])) else { return nil }
+        let parentID: UUID?
+        if operation == .on, rows.indices.contains(row), case .folder(.folder(let folder)) = rows[row] {
+            parentID = folder
+        } else if operation == .above && row == rows.count {
+            parentID = nil // Drop at the end of the tree to promote a folder to root.
+        } else { return nil }
+        switch fields[0] {
+        case "folder":
+            guard store.canMoveFolder(id: id, to: parentID) else { return nil }
+            return DropTarget(item: .folder(id), parentID: parentID)
+        case "document":
+            guard let destination = parentID, store.canMoveNote(id: id, to: destination) else { return nil }
+            return DropTarget(item: .document(id), parentID: destination)
+        default: return nil
+        }
+    }
+
+    func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo,
+                   proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+        // A row is a folder drop target, not an insertion/reordering target.
+        if rows.indices.contains(row), case .folder(.folder(_)) = rows[row],
+           dropTarget(info, row: row, operation: .on) != nil {
+            tableView.setDropRow(row, dropOperation: .on)
+            return .move
+        }
+        return dropTarget(info, row: row, operation: operation) == nil ? [] : .move
+    }
+
+    func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo,
+                   row: Int, dropOperation operation: NSTableView.DropOperation) -> Bool {
+        guard let target = dropTarget(info, row: row, operation: operation), saveNotes() else { return false }
+        do {
+            switch target.item {
+            case .folder(let id):
+                try store.moveFolder(id: id, to: target.parentID)
+                selectFolder(id)
+            case .document(let id):
+                guard let destination = target.parentID else { return false }
+                try store.moveNote(id: id, to: destination)
+                scope = .folder(destination); expandPath(scope); search.stringValue = ""
+                refreshNotes(preferredID: id)
+            }
+            return true
+        } catch { show(error); return false }
+    }
+
     @objc func renameNote(_ sender: Any?) {
         guard !showingTrash, let id = selectedID, let note = store.notes.first(where: { $0.id == id }),
               saveNotes(), let title = prompt(title: isTextFile ? "Rename File" : "Rename Note", detail: isTextFile ? "Enter the filename and extension." : "Leave blank to use the first line of the note.", initial: note.title) else { return }
@@ -1341,6 +1527,9 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             return isTextFile && selectedID != nil && !showingTrash
         case #selector(boldText(_:)), #selector(italicText(_:)), #selector(underlineText(_:)), #selector(smallerText(_:)), #selector(largerText(_:)):
             return selectedID != nil && !showingTrash && !isTextFile
+        case #selector(moveFolder(_:)), #selector(deleteFolder(_:)):
+            if selectedID == nil, case .folder(let id) = scope { return id != store.defaultFolderID }
+            return false
         case #selector(renameFolder(_:)), #selector(newSubfolder(_:)):
             if case .folder = scope { return true }; return false
         case #selector(deletePermanently(_:)):

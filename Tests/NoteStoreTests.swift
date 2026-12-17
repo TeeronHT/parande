@@ -241,6 +241,97 @@ struct NoteStoreTests {
         precondition(!cleanHistory.notes.contains { $0.id == codeID })
         precondition(cleanHistory.notes.contains { $0.id == originalNote })
         print("Document-kind tests passed")
+        // Folder operations are storage transactions. Moves preserve identities,
+        // nested contents, formatting and deleted document associations.
+        let organizationDir = folder.appendingPathComponent("organization")
+        var organization = try NoteStore(directory: organizationDir)
+        let root = organization.defaultFolderID
+        let source = try organization.createFolder(name: "Source")
+        let target = try organization.createFolder(name: "Target")
+        let branch = try organization.createFolder(name: "Branch", parentID: source)
+        let leaf = try organization.createFolder(name: "Leaf", parentID: branch)
+        let otherBranch = try organization.createFolder(name: "Branch", parentID: target)
+        let story = organization.createNote(folderID: leaf)
+        let storyText = "سلام 😀\nMemories"
+        let storyStyles = [TextStyleRun(location: 0, length: 4, bold: true)]
+        try organization.update(id: story, text: storyText, styles: storyStyles)
+        let script = try organization.createTextFile(name: "main.py", text: "print(1)\n", folderID: branch)
+        let alreadyDeleted = organization.createNote(folderID: leaf)
+        try organization.update(id: alreadyDeleted, text: "Previously deleted")
+        try organization.moveToTrash(id: alreadyDeleted)
+        let priorDeletion = organization.trashedNotes.first { $0.id == alreadyDeleted }!.deletedAt
+        let unrelated = organization.createNote(folderID: target)
+        try organization.update(id: unrelated, text: "Keep me")
+        try organization.save()
+        let beforeInvalid = try Data(contentsOf: organization.fileURL)
+        precondition(!organization.canMoveFolder(id: root, to: target))
+        precondition(!organization.canMoveFolder(id: source, to: source))
+        precondition(!organization.canMoveFolder(id: source, to: leaf))
+        precondition(!organization.canMoveFolder(id: branch, to: target))
+        precondition(!organization.canMoveFolder(id: branch, to: source))
+        precondition(!organization.canMoveFolder(id: branch, to: UUID()))
+        precondition(!organization.canMoveFolder(id: UUID(), to: nil))
+        for (id, parent) in [(root, target), (source, source), (source, leaf), (branch, target), (branch, UUID())] {
+            do { try organization.moveFolder(id: id, to: parent); fatalError("Invalid folder move accepted") } catch { }
+        }
+        for id in [root, UUID()] {
+            do { try organization.deleteFolder(id: id); fatalError("Invalid folder deletion accepted") } catch { }
+        }
+        let afterInvalid = try Data(contentsOf: organization.fileURL)
+        precondition(beforeInvalid == afterInvalid)
+        // Rejected duplicate file drops must not change storage.
+        let conflict = try organization.createTextFile(name: "MAIN.PY", folderID: target)
+        precondition(!organization.canMoveNote(id: script, to: target))
+        precondition(!organization.canMoveNote(id: alreadyDeleted, to: target))
+        precondition(!organization.canMoveNote(id: script, to: branch))
+        precondition(!organization.canMoveNote(id: UUID(), to: target))
+        precondition(!organization.canMoveNote(id: story, to: UUID()))
+        do { try organization.moveNote(id: script, to: target); fatalError("Duplicate file move accepted") } catch { }
+        try organization.moveToTrash(id: conflict)
+        precondition(organization.canMoveNote(id: script, to: target))
+        try organization.moveNote(id: script, to: target)
+        try organization.moveNote(id: script, to: branch)
+        try organization.renameFolder(id: otherBranch, name: "Other branch")
+        precondition(organization.canMoveFolder(id: branch, to: target))
+        try organization.moveFolder(id: branch, to: target)
+        organization = try NoteStore(directory: organizationDir)
+        precondition(organization.folderPath(id: leaf).map(\.id) == [target, branch, leaf])
+        precondition(organization.notes.first { $0.id == story }?.folderID == leaf)
+        precondition(organization.notes.first { $0.id == story }?.styles == storyStyles)
+        precondition(organization.trashedNotes.first { $0.id == alreadyDeleted }?.folderID == leaf)
+        precondition(organization.canMoveFolder(id: branch, to: nil))
+        try organization.moveFolder(id: branch, to: nil)
+        precondition(organization.folderPath(id: leaf).map(\.id) == [branch, leaf])
+        precondition(organization.folderSubtree(id: branch) == Set([branch, leaf]))
+        // Delete a subtree with active and already-trashed documents. No
+        // permanent data deletion, no dangling references, unrelated data safe.
+        let organizationHistory = organizationDir.appendingPathComponent("Backups/notes-2000-01-01.json")
+        try Data(contentsOf: organization.fileURL).write(to: organizationHistory)
+        try organization.deleteFolder(id: branch)
+        organization = try NoteStore(directory: organizationDir)
+        precondition(organization.folderSubtree(id: branch).isEmpty)
+        precondition(!organization.folders.contains { $0.id == branch || $0.id == leaf })
+        precondition(organization.folders.contains { $0.id == target })
+        precondition(organization.notes.first { $0.id == unrelated }?.text == "Keep me")
+        for id in [story, script, alreadyDeleted] {
+            precondition(organization.trashedNotes.first { $0.id == id }?.folderID == root)
+        }
+        precondition(organization.trashedNotes.first { $0.id == alreadyDeleted }?.deletedAt == priorDeletion)
+        try organization.restore(id: story)
+        try organization.restore(id: script)
+        precondition(organization.notes.first { $0.id == story }?.text == storyText)
+        precondition(organization.notes.first { $0.id == story }?.styles == storyStyles)
+        precondition(organization.notes.first { $0.id == script }?.text == "print(1)\n")
+        precondition(organization.notes.first { $0.id == script }?.title == "main.py")
+        precondition(organization.notes.first { $0.id == script }?.folderID == root)
+        try organization.purgeTrash(ids: [alreadyDeleted])
+        let organizationSnapshot = try JSONDecoder().decode(NoteLibrary.self, from: Data(contentsOf: organizationHistory))
+        precondition(!organizationSnapshot.notes.contains { $0.id == alreadyDeleted })
+        precondition(organizationSnapshot.notes.contains { $0.id == story })
+        try organization.deleteFolder(id: source) // Empty folder.
+        precondition(!organization.folders.contains { $0.id == source })
+        print("Workspace organization tests passed")
+
         // A future schema must never be opened or overwritten by this version.
         var unsupported = try JSONDecoder().decode(NoteLibrary.self, from: Data(contentsOf: file))
         unsupported.version = 99

@@ -72,6 +72,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fileMenu.addItem(.separator())
         add("Rename Note…", to: fileMenu, action: #selector(MainWindow.renameNote(_:)), key: "r", shift: true)
         add("Rename Folder…", to: fileMenu, action: #selector(MainWindow.renameFolder(_:)))
+        add("Move Folder…", to: fileMenu, action: #selector(MainWindow.moveFolder(_:)))
+        add("Delete Folder…", to: fileMenu, action: #selector(MainWindow.deleteFolder(_:)))
         add("Move Note…", to: fileMenu, action: #selector(MainWindow.moveNote(_:)), key: "m", shift: true)
         add("Move Note to Trash", to: fileMenu, action: #selector(MainWindow.changeTrashState(_:)))
         add("Delete Permanently…", to: fileMenu, action: #selector(MainWindow.deletePermanently(_:)))

@@ -2,10 +2,13 @@ import Foundation
 
 private enum StoreError: LocalizedError {
     case invalidLibrary, invalidFolder, duplicateFolder, emptyFolderName, invalidPurge, unexpectedBackup, invalidFilename, duplicateFilename
+    case protectedFolder, cyclicFolderMove
     var errorDescription: String? {
         switch self {
         case .invalidLibrary: return "The notes library is invalid or uses an unsupported format."
         case .invalidFolder: return "That folder no longer exists."
+        case .protectedFolder: return "The default Notes folder cannot be moved or deleted."
+        case .cyclicFolderMove: return "A folder cannot be moved inside itself or one of its descendants."
         case .duplicateFolder: return "A folder with that name already exists."
         case .emptyFolderName: return "Enter a folder name."
         case .invalidPurge: return "Only notes already in Trash can be permanently deleted."
@@ -226,16 +229,87 @@ final class NoteStore {
         try transaction { library.folders[index].name = clean }
     }
 
-    func moveNote(id: UUID, to requestedFolderID: UUID?) throws {
-        let folderID = requestedFolderID ?? defaultFolderID
-        if !library.folders.contains(where: { $0.id == folderID }) {
+    // Shared by the context menu and drag/drop. The default folder is a
+    // permanent root, and moves preserve stable folder/document identities.
+    private func validateFolderMove(id: UUID, to parentID: UUID?) throws -> Int {
+        guard id != defaultFolderID else { throw StoreError.protectedFolder }
+        guard let index = library.folders.firstIndex(where: { $0.id == id }) else {
             throw StoreError.invalidFolder
         }
-        guard let index = library.notes.firstIndex(where: { $0.id == id && $0.deletedAt == nil }),
-              library.notes[index].folderID != folderID else { return }
+        if let parentID = parentID {
+            let path = folderPath(id: parentID)
+            guard !path.isEmpty else { throw StoreError.invalidFolder }
+            guard !path.contains(where: { $0.id == id }) else { throw StoreError.cyclicFolderMove }
+        }
+        _ = try folderName(library.folders[index].name, parentID: parentID, excluding: id)
+        return index
+    }
+
+    func canMoveFolder(id: UUID, to parentID: UUID?) -> Bool {
+        guard let index = try? validateFolderMove(id: id, to: parentID) else { return false }
+        return library.folders[index].parentID != parentID
+    }
+
+    func moveFolder(id: UUID, to parentID: UUID?) throws {
+        let index = try validateFolderMove(id: id, to: parentID)
+        guard library.folders[index].parentID != parentID else { return }
+        try transaction { library.folders[index].parentID = parentID }
+    }
+
+    // Iterative traversal works for arbitrarily deep valid hierarchies.
+    func folderSubtree(id: UUID) -> Set<UUID> {
+        guard library.folders.contains(where: { $0.id == id }) else { return [] }
+        let children = Dictionary(grouping: library.folders, by: \.parentID)
+        var pending = [id]
+        var result = Set<UUID>()
+        while let next = pending.popLast() {
+            if result.insert(next).inserted {
+                pending.append(contentsOf: (children[next] ?? []).map(\.id))
+            }
+        }
+        return result
+    }
+
+    // Deleting a container never permanently deletes a document. Existing
+    // trashed documents are also rehomed so no dangling folder IDs survive.
+    // Folder structure itself is removed; restored documents go to Notes.
+    func deleteFolder(id: UUID) throws {
+        guard id != defaultFolderID else { throw StoreError.protectedFolder }
+        let subtree = folderSubtree(id: id)
+        guard !subtree.isEmpty else { throw StoreError.invalidFolder }
+        let destination = defaultFolderID
+        let now = Date()
+        try transaction {
+            for index in library.notes.indices {
+                guard let folderID = library.notes[index].folderID, subtree.contains(folderID) else { continue }
+                library.notes[index].folderID = destination
+                if library.notes[index].deletedAt == nil { library.notes[index].deletedAt = now }
+            }
+            library.folders.removeAll { subtree.contains($0.id) }
+            if !library.notes.contains(where: { $0.deletedAt == nil }) {
+                library.notes.insert(Note(folderID: destination), at: 0)
+            }
+        }
+    }
+
+    private func validateNoteMove(id: UUID, to folderID: UUID) throws -> Int? {
+        guard library.folders.contains(where: { $0.id == folderID }) else { throw StoreError.invalidFolder }
+        guard let index = library.notes.firstIndex(where: { $0.id == id && $0.deletedAt == nil }) else { return nil }
         if library.notes[index].documentKind == .plainText {
             _ = try filename(library.notes[index].title, folderID: folderID, excluding: id)
         }
+        return index
+    }
+
+    func canMoveNote(id: UUID, to folderID: UUID) -> Bool {
+        guard let index = try? validateNoteMove(id: id, to: folderID) else { return false }
+        return library.notes[index].folderID != folderID
+    }
+
+    func moveNote(id: UUID, to requestedFolderID: UUID?) throws {
+        let folderID = requestedFolderID ?? defaultFolderID
+        guard let index = try validateNoteMove(id: id, to: folderID),
+              library.notes[index].folderID != folderID else { return }
         try transaction {
             library.notes[index].folderID = folderID
             library.notes[index].modifiedAt = Date()
