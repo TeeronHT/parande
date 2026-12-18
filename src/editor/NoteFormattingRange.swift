@@ -6,7 +6,8 @@ enum NoteFormattingRange {
     static func lines(in text: String, selection: NSRange) -> NSRange? {
         let index = EditorLineIndex(text)
         guard selection.location >= 0, selection.location <= index.length,
-              selection.length >= 0, selection.length <= index.length - selection.location else { return nil }
+            selection.length >= 0, selection.length <= index.length - selection.location
+        else { return nil }
         let first = index.line(at: selection.location)
         let last = index.line(at: selection.location + max(0, selection.length - 1))
         let start = index.starts[first]

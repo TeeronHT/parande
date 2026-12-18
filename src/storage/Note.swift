@@ -1,7 +1,7 @@
 import Foundation
 
 // UTF-16 offsets match NSTextStorage and NSRange. Only the supported
-// presentation attributes and note point sizes are persisted; font family and colors are display settings.
+// presentation attributes and note point sizes are projected from RTF; font family and colors are display settings.
 struct TextStyleRun: Codable, Equatable {
     let location: Int
     let length: Int
@@ -15,13 +15,13 @@ struct TextStyleRun: Codable, Equatable {
     var isPlain: Bool { !bold && !italic && !underline && (pointSize == nil || pointSize == 16) }
 }
 
-struct Folder: Codable, Identifiable, Equatable {
+struct Folder: Identifiable, Equatable {
     let id: UUID
     var name: String
     var parentID: UUID? = nil
 
-    init(name: String, parentID: UUID? = nil) {
-        id = UUID()
+    init(id: UUID = UUID(), name: String, parentID: UUID? = nil) {
+        self.id = id
         self.name = name
         self.parentID = parentID
     }
@@ -31,7 +31,7 @@ enum DocumentKind: String, Codable {
     case note, plainText
 }
 
-struct Note: Codable, Identifiable, Equatable {
+struct Note: Identifiable, Equatable {
     let id: UUID
     var text: String
     let createdAt: Date
@@ -40,16 +40,15 @@ struct Note: Codable, Identifiable, Equatable {
     var customTitle: String? = nil
     var folderID: UUID? = nil
     var styles: [TextStyleRun]? = nil
-    // Absent in older libraries: always interpret as a rich note.
-    var kind: DocumentKind? = nil
-    var documentKind: DocumentKind { kind ?? .note }
+    // Ordinary text files are never stored as notebook records.
+    var documentKind: DocumentKind { .note }
 
-    init(text: String = "", folderID: UUID? = nil) {
-        id = UUID()
+    init(id: UUID = UUID(), text: String = "", folderID: UUID? = nil, created: Date = Date(), modified: Date? = nil) {
+        self.id = id
         self.text = text
         self.folderID = folderID
-        createdAt = Date()
-        modifiedAt = createdAt
+        createdAt = created
+        modifiedAt = modified ?? createdAt
     }
 
     var title: String {
@@ -72,19 +71,12 @@ struct Note: Codable, Identifiable, Equatable {
         var previousEnd = 0
         for run in runs {
             guard run.location >= previousEnd, run.length > 0,
-                  run.location <= count, run.length <= count - run.location,
-                  boundary(run.location), boundary(run.location + run.length),
-                  run.pointSize.map({ (16...44).contains($0) }) ?? true else { return false }
+                run.location <= count, run.length <= count - run.location,
+                boundary(run.location), boundary(run.location + run.length),
+                run.pointSize.map({ (16...44).contains($0) }) ?? true
+            else { return false }
             previousEnd = run.location + run.length
         }
         return true
     }
-}
-
-struct NoteLibrary: Codable, Equatable {
-    var version: Int = 1
-    var notes: [Note] = []
-    var folders: [Folder] = []
-    // Optional for decoding older libraries; normalized on open.
-    var defaultFolderID: UUID? = nil
 }

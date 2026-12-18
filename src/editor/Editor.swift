@@ -23,23 +23,31 @@ extension MainWindow {
         return bold ? .boldSystemFont(ofSize: points) : .systemFont(ofSize: points)
     }
 
-    func attributes(bold: Bool = false, italic: Bool = false, underline: Bool = false, size: CGFloat? = nil) -> [NSAttributedString.Key: Any] {
+    func attributes(bold: Bool = false, italic: Bool = false, underline: Bool = false, size: CGFloat? = nil)
+        -> [NSAttributedString.Key: Any]
+    {
         var font = baseFont(bold: bold, size: size)
         if italic { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
-        return [.font: font, .foregroundColor: NSColor.textColor,
-                .paragraphStyle: naturalParagraph(), .underlineStyle: underline ? NSUnderlineStyle.single.rawValue : 0]
+        return [
+            .font: font, .foregroundColor: NSColor.textColor,
+            .paragraphStyle: naturalParagraph(), .underlineStyle: underline ? NSUnderlineStyle.single.rawValue : 0,
+        ]
     }
 
     func traits(_ attrs: [NSAttributedString.Key: Any]) -> (Bool, Bool, Bool) {
         let font = attrs[.font] as? NSFont ?? .systemFont(ofSize: fontSize)
         let mask = NSFontManager.shared.traits(of: font)
-        return (mask.contains(.boldFontMask), mask.contains(.italicFontMask), (attrs[.underlineStyle] as? Int ?? 0) != 0)
+        return (
+            mask.contains(.boldFontMask), mask.contains(.italicFontMask), (attrs[.underlineStyle] as? Int ?? 0) != 0
+        )
     }
 
     func styledText(_ note: Note) -> NSAttributedString {
         let text = NSMutableAttributedString(string: note.text, attributes: attributes())
         for run in (isTextFile ? [] : note.styles ?? []) {
-            text.addAttributes(attributes(bold: run.bold, italic: run.italic, underline: run.underline, size: CGFloat(run.pointSize ?? 16)),
+            text.addAttributes(
+                attributes(
+                    bold: run.bold, italic: run.italic, underline: run.underline, size: CGFloat(run.pointSize ?? 16)),
                 range: NSRange(location: run.location, length: run.length))
         }
         return text
@@ -54,47 +62,108 @@ extension MainWindow {
             let storedSize: Int? = size == 16 ? nil : size
             guard b || i || u || storedSize != nil else { return }
             if let last = runs.last, last.location + last.length == range.location,
-               last.bold == b, last.italic == i, last.underline == u, last.pointSize == storedSize {
-                runs[runs.count - 1] = TextStyleRun(location: last.location, length: last.length + range.length, bold: b, italic: i, underline: u, pointSize: storedSize)
-            } else { runs.append(TextStyleRun(location: range.location, length: range.length, bold: b, italic: i, underline: u, pointSize: storedSize)) }
+                last.bold == b, last.italic == i, last.underline == u, last.pointSize == storedSize
+            {
+                runs[runs.count - 1] = TextStyleRun(
+                    location: last.location, length: last.length + range.length, bold: b, italic: i, underline: u,
+                    pointSize: storedSize)
+            } else {
+                runs.append(
+                    TextStyleRun(
+                        location: range.location, length: range.length, bold: b, italic: i, underline: u,
+                        pointSize: storedSize))
+            }
         }
         return runs
     }
 
+    // Switch whole views, not just strings: native undo entries target their own text storage.
+    @discardableResult
+    func attachSession(_ ref: DocumentReference?, kind: DocumentKind) -> Bool {
+        currentSession.capture(in: writing)
+        currentSession.view.delegate = nil
+        let existing = ref.flatMap { sessions[$0] }
+        let next = existing ?? DocumentSession(kind: kind)
+        if let ref = ref { sessions[ref] = next }
+        currentSession = next
+        writing.documentView = editor
+        gutter.editor = editor
+        if existing == nil {
+            initializeEditor()
+            configureEditor()
+            next.monospaced = monospaced
+        } else {
+            editor.delegate = self
+            next.restoreSelection()
+            writing.hasHorizontalScroller = isTextFile
+            updateEditorColors()
+            if !isTextFile && next.monospaced != monospaced {
+                normalizeDisplayFonts(forceFamily: true)
+                next.monospaced = monospaced
+            }
+        }
+        return existing == nil
+    }
+
+    func restoreViewport() {
+        if !isTextFile {
+            editor.setFrameSize(NSSize(width: writing.contentSize.width, height: editor.frame.height))
+        }
+        currentSession.restoreScroll(in: writing)
+    }
+
     func loadNote(_ id: UUID, in parent: Scope) {
-        guard let note = note(for: id, in: parent) else { clearEditor(); return }
-        guard selectedID != note.id else { updateControls(); return }
+        guard let note = note(for: id, in: parent) else {
+            clearEditor()
+            return
+        }
+        guard selectedID != note.id else {
+            updateControls()
+            return
+        }
         loadingNote = true
-        activeFile = nil; diskSelection = nil
+        activeFile = nil
+        diskSelection = nil
         selectedID = note.id
         noteDirty = false
-        configureEditor(for: note.documentKind)
+        let ref: DocumentReference? = parent == .trash ? nil : .note(id)
+        let fresh = attachSession(ref, kind: note.documentKind)
         if parent != .trash && !openTabs.contains(.note(id)) { openTabs.append(.note(id)) }
         editor.isEditable = parent != .trash
-        editor.textStorage?.setAttributedString(styledText(note))
-        editor.undoManager?.removeAllActions()
-        editor.setSelectedRange(NSRange(location: 0, length: 0))
-        if let storage = editor.textStorage, storage.length > 0 {
-            editor.typingAttributes = storage.attributes(at: 0, effectiveRange: nil)
-        } else { editor.typingAttributes = attributes() }
-        editor.scrollRangeToVisible(NSRange(location: 0, length: 0))
+        if fresh {
+            editor.textStorage?.setAttributedString(styledText(note))
+            editor.setSelectedRange(NSRange(location: 0, length: 0))
+            if let storage = editor.textStorage, storage.length > 0 {
+                editor.typingAttributes = storage.attributes(at: 0, effectiveRange: nil)
+            } else {
+                editor.typingAttributes = attributes()
+            }
+        }
         loadingNote = false
-        status.stringValue = "Saved"; status.textColor = .secondaryLabelColor; status.toolTip = nil
+        status.stringValue = "Saved"
+        status.textColor = .secondaryLabelColor
+        status.toolTip = nil
+        rebuildLineIndex()
+        updateControls()
+        restoreViewport()
+    }
+
+    func clearEditor() {
+        loadingNote = true
+        selectedID = nil
+        activeFile = nil
+        diskSelection = nil
+        noteDirty = false
+        attachSession(nil, kind: .note)
+        editor.isEditable = false
+        loadingNote = false
         rebuildLineIndex()
         updateControls()
     }
 
-    func clearEditor() {
-        loadingNote = true; selectedID = nil; activeFile = nil; diskSelection = nil; noteDirty = false
-        configureEditor(for: .note)
-        editor.string = ""; editor.undoManager?.removeAllActions(); editor.isEditable = false
-        editor.typingAttributes = attributes()
-        loadingNote = false; rebuildLineIndex(); updateControls()
-    }
-
-    // One editor; its presentation changes with the persistent document kind.
-    func configureEditor(for kind: DocumentKind) {
-        currentKind = kind
+    // Configure a new view once, according to the persistent document kind.
+    func configureEditor() {
+        editor.textContainerInset = isTextFile ? NSSize(width: 5, height: 7) : NSSize(width: 18, height: 16)
         editor.isRichText = !isTextFile
         writing.hasHorizontalScroller = isTextFile
         editor.isHorizontallyResizable = isTextFile
@@ -113,9 +182,12 @@ extension MainWindow {
     }
 
     func textDidChange(_ notification: Notification) {
-        guard !loadingNote, !showingTrash, hasDocument, editor.isEditable else { return }
+        guard notification.object as? NoteTextView === editor, !loadingNote, !showingTrash, hasDocument,
+            editor.isEditable
+        else { return }
         if let url = activeFile {
             workspace.files[url]?.text = editor.string
+            checkpointDraft(url)
             updateDiskStatus()
             rebuildLineIndex()
             refreshTabs()
@@ -155,7 +227,8 @@ extension MainWindow {
 
     func changeFontSize(by delta: CGFloat) {
         guard !isTextFile, editor.isEditable,
-              let range = NoteFormattingRange.lines(in: editor.string, selection: editor.selectedRange()) else { return }
+            let range = NoteFormattingRange.lines(in: editor.string, selection: editor.selectedRange())
+        else { return }
         formatNote(range: range, action: "Text Size") { attrs in
             let (b, i, u) = self.traits(attrs)
             let size = max(16, min(44, CGFloat(self.notePointSize(attrs)) + delta))
@@ -173,7 +246,9 @@ extension MainWindow {
             var changes: [(NSRange, [NSAttributedString.Key: Any])] = []
             storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attrs, range, _ in
                 let (b, i, u) = self.traits(attrs)
-                changes.append((range, self.attributes(bold: b, italic: i, underline: u, size: CGFloat(self.notePointSize(attrs)))))
+                changes.append(
+                    (range, self.attributes(bold: b, italic: i, underline: u, size: CGFloat(self.notePointSize(attrs))))
+                )
             }
             storage.beginEditing()
             for (range, attrs) in changes { storage.setAttributes(attrs, range: range) }
@@ -199,6 +274,7 @@ extension MainWindow {
         monospaced.toggle()
         UserDefaults.standard.set(monospaced, forKey: "noteMonospaced")
         normalizeDisplayFonts(forceFamily: true)
+        currentSession.monospaced = monospaced
         gutter.needsDisplay = true
     }
 
@@ -209,18 +285,22 @@ extension MainWindow {
     }
 
     func updatePosition() {
-        guard hasDocument else { positionLabel.stringValue = ""; return }
+        guard hasDocument else {
+            positionLabel.stringValue = ""
+            return
+        }
         if !isTextFile {
             positionLabel.stringValue = "Note" + (showingTrash ? "    Read only" : "")
             return
         }
         let position = lineIndex.location(at: editor.selectedRange().location)
-        positionLabel.stringValue = "Text    Ln \(position.line), Col \(position.column)    UTF-8" + (showingTrash ? "    Read only" : "")
+        positionLabel.stringValue =
+            "Text    Ln \(position.line), Col \(position.column)    UTF-8" + (showingTrash ? "    Read only" : "")
         gutter.needsDisplay = true
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
-        if !loadingNote { updatePosition() }
+        if notification.object as? NoteTextView === editor, !loadingNote { updatePosition() }
     }
 
     @objc func editorScrolled(_ notification: Notification) { gutter.needsDisplay = true }
@@ -230,11 +310,21 @@ extension MainWindow {
     @objc func underlineText(_ sender: Any?) { toggleFormat(.underline) }
     func has(_ format: Format, _ attrs: [NSAttributedString.Key: Any]) -> Bool {
         let (b, i, u) = traits(attrs)
-        switch format { case .bold: return b; case .italic: return i; case .underline: return u }
+        switch format {
+        case .bold: return b
+        case .italic: return i
+        case .underline: return u
+        }
     }
-    func applying(_ format: Format, enabled: Bool, to attrs: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
+    func applying(_ format: Format, enabled: Bool, to attrs: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key:
+        Any]
+    {
         var (b, i, u) = traits(attrs)
-        switch format { case .bold: b = enabled; case .italic: i = enabled; case .underline: u = enabled }
+        switch format {
+        case .bold: b = enabled
+        case .italic: i = enabled
+        case .underline: u = enabled
+        }
         return attributes(bold: b, italic: i, underline: u, size: CGFloat(notePointSize(attrs)))
     }
     func toggleFormat(_ format: Format) {
@@ -242,31 +332,45 @@ extension MainWindow {
         let selection = editor.selectedRange()
         // With no selection, apply to the current logical line; on an empty
         // line, set the attributes for subsequent typing instead.
-        guard let range = selection.length > 0 ? (editor.string as NSString).rangeOfComposedCharacterSequences(for: selection) : NoteFormattingRange.lines(in: editor.string, selection: selection),
-              range.location <= storage.length, range.length <= storage.length - range.location else { return }
+        guard
+            let range = selection.length > 0
+                ? (editor.string as NSString).rangeOfComposedCharacterSequences(for: selection)
+                : NoteFormattingRange.lines(in: editor.string, selection: selection),
+            range.location <= storage.length, range.length <= storage.length - range.location
+        else { return }
         var allEnabled = has(format, editor.typingAttributes)
         if range.length > 0 {
             allEnabled = true
             storage.enumerateAttributes(in: range) { attrs, _, _ in if !self.has(format, attrs) { allEnabled = false } }
         }
         let action: String
-        switch format { case .bold: action = "Bold"; case .italic: action = "Italic"; case .underline: action = "Underline" }
+        switch format {
+        case .bold: action = "Bold"
+        case .italic: action = "Italic"
+        case .underline: action = "Underline"
+        }
         formatNote(range: range, action: action) { self.applying(format, enabled: !allEnabled, to: $0) }
     }
 
-    func formatNote(range: NSRange, action: String, transform: ([NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any]) {
+    func formatNote(
+        range: NSRange, action: String, transform: ([NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any]
+    ) {
         guard !isTextFile, editor.isEditable, let storage = editor.textStorage,
-              range.location <= storage.length, range.length <= storage.length - range.location else { return }
+            range.location <= storage.length, range.length <= storage.length - range.location
+        else { return }
         let selection = editor.selectedRange()
         let before = storage.attributedSubstring(from: range)
         let after = NSMutableAttributedString(attributedString: before)
         before.enumerateAttributes(in: NSRange(location: 0, length: before.length)) { attrs, part, _ in
             after.setAttributes(transform(attrs), range: part)
         }
-        let typing = after.length > 0
-            ? after.attributes(at: min(after.length - 1, max(0, selection.location - range.location)), effectiveRange: nil)
+        let typing =
+            after.length > 0
+            ? after.attributes(
+                at: min(after.length - 1, max(0, selection.location - range.location)), effectiveRange: nil)
             : transform(editor.typingAttributes)
         window.makeFirstResponder(editor)
-        editor.applyNoteFormatting(range: range, replacement: after, selection: selection, typing: typing, action: action)
+        editor.applyNoteFormatting(
+            range: range, replacement: after, selection: selection, typing: typing, action: action)
     }
 }

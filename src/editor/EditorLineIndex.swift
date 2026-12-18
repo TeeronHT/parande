@@ -16,8 +16,9 @@ struct EditorLineIndex {
         while position < length {
             var end = 0
             var contentEnd = 0
-            string.getLineStart(nil, end: &end, contentsEnd: &contentEnd,
-                                for: NSRange(location: position, length: 0))
+            string.getLineStart(
+                nil, end: &end, contentsEnd: &contentEnd,
+                for: NSRange(location: position, length: 0))
             guard end > position else { break }
             if contentEnd < end { starts.append(end) }
             position = end
@@ -26,7 +27,8 @@ struct EditorLineIndex {
 
     func line(at offset: Int) -> Int {
         let offset = max(0, min(offset, length))
-        var low = 0, high = starts.count
+        var low = 0
+        var high = starts.count
         while low < high {
             let mid = low + (high - low) / 2
             if starts[mid] <= offset { low = mid + 1 } else { high = mid }

@@ -11,21 +11,30 @@ struct NotebookPalette {
     let accent: NSColor
 
     static func color(_ hex: UInt32) -> NSColor {
-        NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255,
-                green: CGFloat((hex >> 8) & 255) / 255,
-                blue: CGFloat(hex & 255) / 255, alpha: 1)
+        NSColor(
+            srgbRed: CGFloat((hex >> 16) & 255) / 255,
+            green: CGFloat((hex >> 8) & 255) / 255,
+            blue: CGFloat(hex & 255) / 255, alpha: 1)
     }
 
-    init(_ chrome: UInt32, _ navigation: UInt32, _ paper: UInt32,
-         _ strip: UInt32, _ selection: UInt32, _ accent: UInt32) {
-        self.chrome = Self.color(chrome); self.navigation = Self.color(navigation)
-        self.paper = Self.color(paper); self.strip = Self.color(strip)
-        self.selection = Self.color(selection); self.accent = Self.color(accent)
+    init(
+        _ chrome: UInt32, _ navigation: UInt32, _ paper: UInt32,
+        _ strip: UInt32, _ selection: UInt32, _ accent: UInt32
+    ) {
+        self.chrome = Self.color(chrome)
+        self.navigation = Self.color(navigation)
+        self.paper = Self.color(paper)
+        self.strip = Self.color(strip)
+        self.selection = Self.color(selection)
+        self.accent = Self.color(accent)
     }
 }
 
 enum NotebookTheme: String, CaseIterable {
-    case violet = "Violet", graphite = "Graphite", ocean = "Ocean", forest = "Forest"
+    case violet = "Violet"
+    case graphite = "Graphite"
+    case ocean = "Ocean"
+    case forest = "Forest"
 
     var palette: NotebookPalette {
         switch self {
@@ -48,6 +57,11 @@ extension MainWindow {
         let palette = theme.palette
         window.backgroundColor = palette.chrome
         if let root = window.contentView { paint(root, palette.chrome) }
+        paint(activityRail, palette.chrome)
+        paint(railSelection, palette.accent)
+        paint(railRule, palette.strip)
+        paint(searchRule, palette.strip)
+        findButton.contentTintColor = .secondaryLabelColor
         paint(navigationBar, palette.navigation)
         paint(navigationBackground, palette.navigation)
         paint(vertical, palette.strip)
@@ -58,25 +72,27 @@ extension MainWindow {
         paint(statusBar, palette.chrome)
         paint(gutter, palette.paper)
         paint(tabDocument, palette.chrome)
-        tabScroll.drawsBackground = true; tabScroll.backgroundColor = palette.chrome
+        tabScroll.drawsBackground = true
+        tabScroll.backgroundColor = palette.chrome
         gutter.currentColor = palette.accent
         tabSignature = []
         refreshTabs()
         trashButton.contentTintColor = showingTrash ? palette.accent : .secondaryLabelColor
         for scroll in [sidebar] {
-            scroll.drawsBackground = true; scroll.backgroundColor = palette.navigation
+            scroll.drawsBackground = true
+            scroll.backgroundColor = palette.navigation
         }
         table.backgroundColor = palette.navigation
-        writing.drawsBackground = true; writing.backgroundColor = palette.paper
-        editor.backgroundColor = palette.paper
-        editor.insertionPointColor = palette.accent
-        editor.selectedTextAttributes = [.backgroundColor: palette.selection, .foregroundColor: NSColor.textColor]
+        writing.drawsBackground = true
+        writing.backgroundColor = palette.paper
+        updateEditorColors()
         updateFocusGlyph()
         // Change only row decoration; do not reload the editor or its undo state.
         for list in [table] {
             list.enumerateAvailableRowViews { row, _ in
                 if let row = row as? NotebookRowView {
-                    row.selectionColor = palette.selection; row.needsDisplay = true
+                    row.selectionColor = palette.selection
+                    row.needsDisplay = true
                 }
             }
         }
@@ -93,17 +109,43 @@ extension MainWindow {
             NSImage.SymbolConfiguration(pointSize: size, weight: weight))
     }
 
+    func fileGlyph(_ url: URL) -> (NSImage?, NSColor) {
+        let ext = url.pathExtension.lowercased()
+        let name: String
+        let color: NSColor
+        switch ext {
+        case "swift":
+            name = "swift"
+            color = NotebookPalette.color(0xE89A65)
+        case "py", "js", "ts", "c", "cpp", "h", "hpp", "rs", "go", "java":
+            name = "chevron.left.forwardslash.chevron.right"
+            color = NotebookPalette.color(0xA0B8D3)
+        case "json", "yaml", "yml", "toml", "plist":
+            name = "curlybraces"
+            color = NotebookPalette.color(0xD6B875)
+        case "md":
+            name = "doc.richtext"
+            color = NotebookPalette.color(0x8CB6CC)
+        default:
+            name = "doc"
+            color = .secondaryLabelColor
+        }
+        return (symbolImage(name, size: 13, weight: .regular) ?? symbolImage("doc", size: 13), color)
+    }
+
     func updateFocusGlyph() {
-        focusButton.image = symbolImage(focused ? "plus" : "minus", size: 12, weight: .semibold)
+        focusButton.image = symbolImage("doc.on.doc", size: 22, weight: .regular)
         focusButton.title = focused ? "+" : "−"
         focusButton.imagePosition = focusButton.image == nil ? .noImage : .imageOnly
-        focusButton.contentTintColor = theme.palette.accent
+        focusButton.contentTintColor = focused ? .secondaryLabelColor : theme.palette.accent
         focusButton.toolTip = focused ? "Show folders and notes" : "Hide folders and notes"
         focusButton.setAccessibilityLabel(focusButton.toolTip ?? "Toggle navigation")
     }
 
     @objc func changeTheme(_ sender: NSMenuItem) {
-        guard let name = sender.representedObject as? String, let selected = NotebookTheme(rawValue: name) else { return }
+        guard let name = sender.representedObject as? String, let selected = NotebookTheme(rawValue: name) else {
+            return
+        }
         theme = selected
         UserDefaults.standard.set(name, forKey: themeKey)
         applyTheme()
@@ -113,7 +155,8 @@ extension MainWindow {
         let menu = NSMenu(title: "Theme")
         for theme in NotebookTheme.allCases {
             let item = menu.addItem(withTitle: theme.rawValue, action: #selector(changeTheme(_:)), keyEquivalent: "")
-            item.target = self; item.representedObject = theme.rawValue
+            item.target = self
+            item.representedObject = theme.rawValue
         }
         return menu
     }

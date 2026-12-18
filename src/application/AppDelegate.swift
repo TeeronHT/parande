@@ -1,8 +1,10 @@
 import AppKit
+import os
 
 @main
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let logger = Logger(subsystem: "local.parande", category: "application")
     private var mainWindow: MainWindow?
     private var notebookLock: NotebookLock?
 
@@ -16,18 +18,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
-            let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            let directory = support.appendingPathComponent("Yadegar", isDirectory: true)
+            let support = try FileManager.default.url(
+                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            let directory = support.appendingPathComponent("Parande", isDirectory: true)
             notebookLock = try NotebookLock(directory: directory)
-            let store = try NoteStore(directory: directory)
-            let controller = MainWindow(store: store)
+            let store = try NoteStore(directory: directory, codec: RTFNoteCodec())
+            let drafts = try DraftStore(directory: directory)
+            let controller = MainWindow(store: store, drafts: drafts)
             mainWindow = controller
             installMenu(controller: controller)
             controller.window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+            if !drafts.warnings.isEmpty {
+                let alert = NSAlert()
+                alert.messageText = "Some recovery drafts could not be opened."
+                alert.informativeText =
+                    "The original files and unreadable drafts have not been changed. Inspect the recovery directory in Application Support/Parande."
+                alert.runModal()
+            }
         } catch {
+            logger.error("Notebook startup failed")
             let alert = NSAlert()
-            alert.messageText = "Yadegar could not open your notes."
+            alert.messageText = "Parande could not open your notes."
             alert.informativeText = "Your existing notes have not been replaced.\n\n\(error.localizedDescription)"
             alert.alertStyle = .critical
             alert.runModal()
@@ -48,8 +60,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func installMenu(controller: MainWindow) {
         let menu = NSMenu()
         let appItem = NSMenuItem()
-        let appMenu = NSMenu(title: "Yadegar")
-        appMenu.addItem(withTitle: "Quit Yadegar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let appMenu = NSMenu(title: "Parande")
+        appMenu.addItem(withTitle: "Quit Parande", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         menu.addItem(appItem)
 
@@ -64,8 +76,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add("New Text File…", to: fileMenu, action: #selector(MainWindow.newTextFile(_:)))
         add("Open File…", to: fileMenu, action: #selector(MainWindow.openFilePanel(_:)), key: "o")
         add("Open Folder…", to: fileMenu, action: #selector(MainWindow.openFolderPanel(_:)), key: "o", shift: true)
-        add("Import Text Copy into Notes…", to: fileMenu, action: #selector(MainWindow.importTextFile(_:)))
-        add("Export Managed Text Copy…", to: fileMenu, action: #selector(MainWindow.exportTextFile(_:)))
+        add("Import into Notebook…", to: fileMenu, action: #selector(MainWindow.importTextFile(_:)))
+        add("Export Note as RTF…", to: fileMenu, action: #selector(MainWindow.exportTextFile(_:)))
+        add("Export Notebook…", to: fileMenu, action: #selector(MainWindow.exportNotebook(_:)))
         add("New Folder…", to: fileMenu, action: #selector(MainWindow.newFolder(_:)), key: "n", shift: true)
         add("New Subfolder…", to: fileMenu, action: #selector(MainWindow.newSubfolder(_:)))
         add("Save", to: fileMenu, action: #selector(MainWindow.saveAction(_:)), key: "s")
@@ -91,8 +104,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(.separator())
-        for (title, action, key) in [("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
-                                     ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
+        for (title, action, key) in [
+            ("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
+            ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a"),
+        ] {
             editMenu.addItem(withTitle: title, action: Selector(action), keyEquivalent: key)
         }
         editMenu.addItem(.separator())

@@ -6,7 +6,11 @@ extension MainWindow {
     func persistWorkspace() {
         guard workspaceReady else { return }
         workspace.state.active = activeReference
-        workspace.state.expandedNoteFolders = Set(expanded.compactMap { if case .folder(let id) = $0 { return id }; return nil })
+        workspace.state.expandedNoteFolders = Set(
+            expanded.compactMap {
+                if case .folder(let id) = $0 { return id }
+                return nil
+            })
         workspace.persist()
     }
 
@@ -29,7 +33,9 @@ extension MainWindow {
     @objc func openFolderPanel(_ sender: Any?) {
         guard saveNotes() else { return }
         let panel = NSOpenPanel()
-        panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
         panel.message = "Open folders in place. Their contents will not be imported."
         guard panel.runModal() == .OK else { return }
         for picked in panel.urls {
@@ -44,7 +50,10 @@ extension MainWindow {
             } catch { show(error) }
         }
         workspace.invalidateDirectories()
-        if showingTrash { clearEditor(); scope = .folder(store.defaultFolderID) }
+        if showingTrash {
+            clearEditor()
+            scope = .folder(store.defaultFolderID)
+        }
         search.stringValue = ""
         refreshNotes(preferredID: selectedID)
     }
@@ -52,7 +61,9 @@ extension MainWindow {
     @objc func openFilePanel(_ sender: Any?) {
         guard saveNotes() else { return }
         let panel = NSOpenPanel()
-        panel.canChooseDirectories = false; panel.canChooseFiles = true; panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
         panel.message = "Open a UTF-8 text file in place. Save changes with Command-S."
         guard panel.runModal() == .OK, let picked = panel.url else { return }
         do { openDiskFile(try fileSystem.selectedURL(picked)) } catch { show(error) }
@@ -61,21 +72,31 @@ extension MainWindow {
     func openDiskFile(_ url: URL) {
         guard saveNotes() else { return }
         do {
-            if activeFile == url { checkCurrentDiskFile(); return }
+            if activeFile == url {
+                checkCurrentDiskFile()
+                return
+            }
             if var copy = workspace.files[url] {
-                copy.observe(try? fileSystem.read(url)); workspace.files[url] = copy
+                copy.observe(try? fileSystem.read(url))
+                workspace.files[url] = copy
             } else {
                 workspace.files[url] = FileWorkingCopy(try fileSystem.read(url))
             }
             guard let copy = workspace.files[url] else { return }
             if showingTrash { scope = .folder(store.defaultFolderID) }
             loadingNote = true
-            selectedID = nil; activeFile = url; diskSelection = url
-            configureEditor(for: .plainText)
-            installDiskText(copy.text)
-            editor.undoManager?.removeAllActions()
-            editor.setSelectedRange(NSRange(location: 0, length: 0))
-            editor.typingAttributes = attributes()
+            selectedID = nil
+            activeFile = url
+            diskSelection = url
+            let ref = DocumentReference.file(url)
+            if let cached = sessions[ref], !cached.view.string.utf8.elementsEqual(copy.text.utf8) {
+                sessions.removeValue(forKey: ref)
+            }
+            if attachSession(ref, kind: .plainText) {
+                installDiskText(copy.text)
+                editor.setSelectedRange(NSRange(location: 0, length: 0))
+                editor.typingAttributes = attributes()
+            }
             loadingNote = false
             if !openTabs.contains(.file(url)) { openTabs.append(.file(url)) }
             for root in workspace.state.roots where LocalFileSystem.contains(root, url) {
@@ -87,8 +108,10 @@ extension MainWindow {
                 }
             }
             search.stringValue = ""
-            rebuildLineIndex(); updateDiskStatus()
+            rebuildLineIndex()
+            updateDiskStatus()
             refreshNotes(preferredID: nil)
+            restoreViewport()
             window.makeFirstResponder(editor)
         } catch {
             // Keep the previous working copy and restore its selection on failure.
@@ -104,16 +127,43 @@ extension MainWindow {
         editor.isEditable = editor.string.utf8.elementsEqual(text.utf8)
     }
 
+    func checkpointDraft(_ url: URL) {
+        guard let copy = workspace.files[url] else { return }
+        do {
+            try drafts.checkpoint(copy, at: url)
+            recoveryFailures.remove(url)
+        } catch {
+            recoveryFailures.insert(url)
+        }
+    }
+
+    @discardableResult
+    func removeDraft(_ url: URL) -> Bool {
+        do {
+            try drafts.remove(url)
+            recoveryFailures.remove(url)
+            return true
+        } catch {
+            recoveryFailures.insert(url)
+            show(error)
+            return false
+        }
+    }
+
     func updateDiskStatus() {
         guard let url = activeFile, let copy = workspace.files[url] else { return }
         if !editor.isEditable {
-            status.stringValue = "Read only — encoding"; status.textColor = .systemOrange
+            status.stringValue = "Read only — encoding"
+            status.textColor = .systemOrange
             status.toolTip = "The editor cannot represent this file without changing its bytes."
             status.isHidden = false
             return
         }
-        status.stringValue = copy.conflicted ? "Changed on disk" : copy.dirty ? "Unsaved · ⌘S" : "Saved"
-        status.textColor = copy.conflicted ? .systemOrange : .secondaryLabelColor
+        status.stringValue =
+            recoveryFailures.contains(url)
+            ? "Recovery not saved" : copy.conflicted ? "Changed on disk" : copy.dirty ? "Unsaved · ⌘S" : "Saved"
+        status.textColor =
+            recoveryFailures.contains(url) ? .systemRed : copy.conflicted ? .systemOrange : .secondaryLabelColor
         status.toolTip = url.path
         status.isHidden = false
     }
@@ -124,14 +174,17 @@ extension MainWindow {
         do {
             try copy.save(using: fileSystem, at: url)
             workspace.files[url] = copy
-            updateDiskStatus(); refreshTabs()
-            return true
+            let removed = removeDraft(url)
+            updateDiskStatus()
+            refreshTabs()
+            return removed
         } catch {
             copy.conflicted = (try? fileSystem.read(url)) != copy.baseline
             workspace.files[url] = copy
             updateDiskStatus()
             if activeFile == url, !copy.conflicted {
-                status.stringValue = "Not saved — ⌘S"; status.textColor = .systemRed
+                status.stringValue = "Not saved — ⌘S"
+                status.textColor = .systemRed
             }
             show(error)
             return false
@@ -145,14 +198,19 @@ extension MainWindow {
         workspace.files[url] = copy
         if Data(previous.utf8) != Data(copy.text.utf8) {
             let selection = editor.selectedRange()
+            let wasFocused = window.firstResponder === editor
             loadingNote = true
+            sessions.removeValue(forKey: .file(url))
+            attachSession(.file(url), kind: .plainText)
             installDiskText(copy.text)
-            editor.undoManager?.removeAllActions()
-            editor.setSelectedRange(NSRange(location: min(selection.location, (copy.text as NSString).length), length: 0))
+            editor.setSelectedRange(
+                NSRange(location: min(selection.location, (copy.text as NSString).length), length: 0))
             loadingNote = false
             rebuildLineIndex()
+            if wasFocused { window.makeFirstResponder(editor) }
         }
-        updateDiskStatus(); refreshTabs()
+        updateDiskStatus()
+        refreshTabs()
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
@@ -172,26 +230,38 @@ extension MainWindow {
     @objc func reloadDiskFile(_ sender: Any?) {
         guard let url = activeFile, var copy = workspace.files[url] else { return }
         if copy.dirty {
-            let alert = NSAlert(); alert.alertStyle = .warning
+            let alert = NSAlert()
+            alert.alertStyle = .warning
             alert.messageText = "Discard unsaved changes and reload?"
             alert.informativeText = url.path
-            alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Reload")
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Reload")
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
         do {
-            copy = FileWorkingCopy(try fileSystem.read(url)); workspace.files[url] = copy
+            copy = FileWorkingCopy(try fileSystem.read(url))
+            guard removeDraft(url) else { return }
+            workspace.files[url] = copy
             loadingNote = true
+            sessions.removeValue(forKey: .file(url))
+            attachSession(.file(url), kind: .plainText)
             installDiskText(copy.text)
-            editor.undoManager?.removeAllActions(); editor.setSelectedRange(NSRange(location: 0, length: 0))
+            editor.setSelectedRange(NSRange(location: 0, length: 0))
             loadingNote = false
-            rebuildLineIndex(); updateDiskStatus(); refreshTabs()
+            rebuildLineIndex()
+            updateDiskStatus()
+            refreshTabs()
+            window.makeFirstResponder(editor)
         } catch { show(error) }
     }
 
     @objc func saveDiskAs(_ sender: Any?) {
         guard let source = activeFile, let copy = workspace.files[source] else { return }
-        let panel = NSSavePanel(); panel.directoryURL = source.deletingLastPathComponent()
-        panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "-copy" + (source.pathExtension.isEmpty ? "" : "." + source.pathExtension)
+        let panel = NSSavePanel()
+        panel.directoryURL = source.deletingLastPathComponent()
+        panel.nameFieldStringValue =
+            source.deletingPathExtension().lastPathComponent + "-copy"
+            + (source.pathExtension.isEmpty ? "" : "." + source.pathExtension)
         panel.message = "Save an independent copy at a new path. Existing files will not be overwritten."
         guard panel.runModal() == .OK, let target = panel.url else { return }
         do {
@@ -205,10 +275,13 @@ extension MainWindow {
 
     func confirmClosingFile(_ url: URL) -> Bool {
         guard workspace.files[url]?.dirty == true else { return true }
-        let alert = NSAlert(); alert.alertStyle = .warning
+        let alert = NSAlert()
+        alert.alertStyle = .warning
         alert.messageText = "Save changes to \(url.lastPathComponent)?"
         alert.informativeText = url.path
-        alert.addButton(withTitle: "Save"); alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Discard Changes")
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Discard Changes")
         switch alert.runModal() {
         case .alertFirstButtonReturn: return saveDiskFile(url)
         case .alertThirdButtonReturn: return true
@@ -219,12 +292,26 @@ extension MainWindow {
     func prepareToClose() -> Bool {
         if closeApproved { return true }
         guard saveNotes() else {
-            let alert = NSAlert(); alert.messageText = "Your notebook could not be saved."
-            alert.informativeText = status.toolTip ?? "Keep Yadegar open and try saving again."
-            alert.runModal(); return false
+            let alert = NSAlert()
+            alert.messageText = "Your notebook could not be saved."
+            alert.informativeText = status.toolTip ?? "Keep Parande open and try saving again."
+            alert.runModal()
+            return false
         }
         for ref in openTabs {
             if case .file(let url) = ref, !confirmClosingFile(url) { return false }
+        }
+        // Do not discard drafts until every close confirmation has succeeded.
+        var removed: [URL] = []
+        for ref in openTabs {
+            if case .file(let url) = ref {
+                guard removeDraft(url) else {
+                    // Quit was cancelled. Retain recovery for every still-open dirty copy.
+                    for previous in removed { checkpointDraft(previous) }
+                    return false
+                }
+                removed.append(url)
+            }
         }
         persistWorkspace()
         closeApproved = true
@@ -235,13 +322,16 @@ extension MainWindow {
         let menu = NSMenu()
         func add(_ name: String, _ action: Selector) {
             let item = menu.addItem(withTitle: name, action: action, keyEquivalent: "")
-            item.target = self; item.representedObject = url as NSURL
+            item.target = self
+            item.representedObject = url as NSURL
         }
         if directory {
             add("New File…", #selector(createDiskChildFile(_:)))
             add("New Folder…", #selector(createDiskChildFolder(_:)))
             menu.addItem(.separator())
-        } else { add("Open", #selector(openDiskMenuFile(_:))) }
+        } else {
+            add("Open", #selector(openDiskMenuFile(_:)))
+        }
         add("Reveal in Finder", #selector(revealDiskItem(_:)))
         if workspace.state.roots.contains(url) {
             add("Remove from Workspace", #selector(removeDiskRoot(_:)))
@@ -263,13 +353,19 @@ extension MainWindow {
     @objc func removeDiskRoot(_ sender: NSMenuItem) {
         guard let url = menuURL(sender), saveNotes() else { return }
         workspace.state.roots.removeAll { $0 == url }
-        workspace.state.expandedDirectories = Set(workspace.state.expandedDirectories.filter { !LocalFileSystem.contains(url, $0) })
+        workspace.state.expandedDirectories = Set(
+            workspace.state.expandedDirectories.filter { !LocalFileSystem.contains(url, $0) })
         if diskSelection == url { diskSelection = activeFile }
         refreshNotes(preferredID: selectedID)
     }
     @objc func createDiskChildFile(_ sender: NSMenuItem) {
-        guard let dir = menuURL(sender), saveNotes(), let name = prompt(title: "New File", initial: "Untitled.txt") else { return }
-        do { let url = try fileSystem.createFile(name, in: dir); workspace.invalidateDirectories(); openDiskFile(url) } catch { show(error) }
+        guard let dir = menuURL(sender), saveNotes(), let name = prompt(title: "New File", initial: "Untitled.txt")
+        else { return }
+        do {
+            let url = try fileSystem.createFile(name, in: dir)
+            workspace.invalidateDirectories()
+            openDiskFile(url)
+        } catch { show(error) }
     }
     @objc func createDiskChildFolder(_ sender: NSMenuItem) {
         guard let dir = menuURL(sender), saveNotes(), let name = prompt(title: "New Folder") else { return }
@@ -284,16 +380,24 @@ extension MainWindow {
     // Restrict moves/deletions involving open tabs or nested workspace roots.
     // This avoids losing buffered edits or silently retargeting paths in this first iteration.
     func canMutateDiskItem(_ url: URL) -> Bool {
-        let open = openTabs.contains { if case .file(let file) = $0 { return LocalFileSystem.contains(url, file) }; return false }
+        let open = openTabs.contains {
+            if case .file(let file) = $0 { return LocalFileSystem.contains(url, file) }
+            return false
+        }
         let root = workspace.state.roots.contains { LocalFileSystem.contains(url, $0) }
         if open || root {
-            let alert = NSAlert(); alert.messageText = "Close open tabs and remove nested workspace roots first."
-            alert.informativeText = url.path; alert.runModal(); return false
+            let alert = NSAlert()
+            alert.messageText = "Close open tabs and remove nested workspace roots first."
+            alert.informativeText = url.path
+            alert.runModal()
+            return false
         }
         return true
     }
     @objc func renameDiskItem(_ sender: NSMenuItem) {
-        guard let url = menuURL(sender), saveNotes(), canMutateDiskItem(url), let name = prompt(title: "Rename", initial: url.lastPathComponent), name != url.lastPathComponent else { return }
+        guard let url = menuURL(sender), saveNotes(), canMutateDiskItem(url),
+            let name = prompt(title: "Rename", initial: url.lastPathComponent), name != url.lastPathComponent
+        else { return }
         do {
             _ = try fileSystem.move(url, to: url.deletingLastPathComponent(), name: name)
             workspace.invalidateDirectories()
@@ -303,8 +407,11 @@ extension MainWindow {
     }
     @objc func moveDiskItem(_ sender: NSMenuItem) {
         guard let url = menuURL(sender), saveNotes(), canMutateDiskItem(url) else { return }
-        let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false; panel.message = "Move the original filesystem item."
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Move the original filesystem item."
         guard panel.runModal() == .OK, let target = panel.url else { return }
         do {
             let dir = try fileSystem.selectedURL(target)
@@ -316,11 +423,18 @@ extension MainWindow {
     }
     @objc func trashDiskItem(_ sender: NSMenuItem) {
         guard let url = menuURL(sender), saveNotes(), canMutateDiskItem(url) else { return }
-        let alert = NSAlert(); alert.alertStyle = .warning
+        let alert = NSAlert()
+        alert.alertStyle = .warning
         alert.messageText = "Move \(url.lastPathComponent) to macOS Trash?"
         alert.informativeText = url.path
-        alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Move to Trash")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Move to Trash")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
-        do { try fileSystem.trash(url); workspace.invalidateDirectories(); if diskSelection == url { diskSelection = nil }; refreshNotes(preferredID: selectedID) } catch { show(error) }
+        do {
+            try fileSystem.trash(url)
+            workspace.invalidateDirectories()
+            if diskSelection == url { diskSelection = nil }
+            refreshNotes(preferredID: selectedID)
+        } catch { show(error) }
     }
 }

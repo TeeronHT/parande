@@ -17,8 +17,7 @@ final class ExplorerTableView: NSTableView {
 
     override func rightMouseDown(with event: NSEvent) {
         let index = row(at: convert(event.locationInWindow, from: nil))
-        if index >= 0, let handler = onContextClick { handler(index) }
-        else { super.rightMouseDown(with: event) }
+        if index >= 0, let handler = onContextClick { handler(index) } else { super.rightMouseDown(with: event) }
     }
 }
 
@@ -53,7 +52,8 @@ extension MainWindow {
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard rows.indices.contains(row) else { return nil }
         let cell = NSTableCellView()
-        let name: String, symbol: String
+        let name: String
+        let symbol: String
         let indent: CGFloat
         // Reserve the same disclosure slot for folders and files. Every level
         // moves by one constant step; the outer padding matches the header.
@@ -70,56 +70,80 @@ extension MainWindow {
                 guide.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 11 + CGFloat(level) * treeIndent),
                 guide.topAnchor.constraint(equalTo: cell.topAnchor),
                 guide.bottomAnchor.constraint(equalTo: cell.bottomAnchor),
-                guide.widthAnchor.constraint(equalToConstant: 1)
+                guide.widthAnchor.constraint(equalToConstant: 1),
             ])
         }
         switch rows[row] {
         case .folder(let parent):
-            name = title(of: parent); indent = base + 16
+            name = title(of: parent)
+            indent = base + 16
             symbol = parent == .trash ? "trash" : "folder"
             let disclosure = NSButton(title: "", target: self, action: #selector(toggleDisclosure(_:)))
             let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let open = query.isEmpty ? expanded.contains(parent) : (parent == .trash) == showingTrash
             disclosure.image = symbolImage(open ? "chevron.down" : "chevron.right", size: 10, weight: .semibold)
-            disclosure.imagePosition = .imageOnly; disclosure.isBordered = false
+            disclosure.imagePosition = .imageOnly
+            disclosure.isBordered = false
             disclosure.contentTintColor = .secondaryLabelColor
             disclosure.tag = row
             disclosure.setAccessibilityLabel((open ? "Collapse " : "Expand ") + name)
-            disclosure.translatesAutoresizingMaskIntoConstraints = false; cell.addSubview(disclosure)
+            disclosure.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(disclosure)
             NSLayoutConstraint.activate([
                 disclosure.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: base),
                 disclosure.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
                 disclosure.widthAnchor.constraint(equalToConstant: 16),
-                disclosure.heightAnchor.constraint(equalToConstant: 26)])
+                disclosure.heightAnchor.constraint(equalToConstant: 26),
+            ])
         case .note(let id, _):
-            name = noteTitles[id] ?? ""; symbol = noteKinds[id] == .plainText ? "doc" : "doc.text"; indent = base + 16
+            name = noteTitles[id] ?? ""
+            symbol = noteKinds[id] == .plainText ? "doc" : "doc.text"
+            indent = base + 16
         case .disk(let url, let directory):
             name = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
-            symbol = directory ? (workspace.state.roots.contains(url) ? "externaldrive" : "folder") : "doc"; indent = base + 16
+            symbol = directory ? "folder" : "doc"
+            indent = base + 16
             if directory {
                 let disclosure = NSButton(title: "", target: self, action: #selector(toggleDisclosure(_:)))
                 let open = workspace.state.expandedDirectories.contains(url)
                 disclosure.image = symbolImage(open ? "chevron.down" : "chevron.right", size: 10, weight: .semibold)
-                disclosure.imagePosition = .imageOnly; disclosure.isBordered = false
-                disclosure.contentTintColor = .secondaryLabelColor; disclosure.tag = row
+                disclosure.imagePosition = .imageOnly
+                disclosure.isBordered = false
+                disclosure.contentTintColor = .secondaryLabelColor
+                disclosure.tag = row
                 disclosure.setAccessibilityLabel((open ? "Collapse " : "Expand ") + name)
-                disclosure.translatesAutoresizingMaskIntoConstraints = false; cell.addSubview(disclosure)
+                disclosure.translatesAutoresizingMaskIntoConstraints = false
+                cell.addSubview(disclosure)
                 NSLayoutConstraint.activate([
                     disclosure.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: base),
                     disclosure.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
                     disclosure.widthAnchor.constraint(equalToConstant: 16),
-                    disclosure.heightAnchor.constraint(equalToConstant: 26)])
+                    disclosure.heightAnchor.constraint(equalToConstant: 26),
+                ])
             }
         }
         let image = NSImageView()
         image.image = symbolImage(symbol, size: 14, weight: .regular)
         image.imageScaling = .scaleProportionallyDown
         image.contentTintColor = .secondaryLabelColor
+        if case .disk(let url, false) = rows[row] {
+            let glyph = fileGlyph(url)
+            image.image = glyph.0
+            image.contentTintColor = glyph.1
+        }
         let label = NSTextField(labelWithString: name)
-        if case .disk(let url, _) = rows[row] { label.toolTip = url.path; cell.toolTip = url.path }
-        else { label.toolTip = "Managed notebook · " + name }
-        label.font = .systemFont(ofSize: 14); label.lineBreakMode = .byTruncatingTail
-        for view in [image, label] as [NSView] { view.translatesAutoresizingMaskIntoConstraints = false; cell.addSubview(view) }
+        if case .disk(let url, _) = rows[row] {
+            label.toolTip = url.path
+            cell.toolTip = url.path
+        } else {
+            label.toolTip = "Managed notebook · " + name
+        }
+        label.font = .systemFont(ofSize: 13, weight: depth == 0 ? .medium : .regular)
+        label.lineBreakMode = .byTruncatingTail
+        for view in [image, label] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(view)
+        }
         cell.textField = label
         NSLayoutConstraint.activate([
             image.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: indent),
@@ -127,7 +151,8 @@ extension MainWindow {
             image.widthAnchor.constraint(equalToConstant: 16), image.heightAnchor.constraint(equalToConstant: 16),
             label.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: controlGap),
             label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -edgeInset),
-            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)])
+            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
         return cell
     }
 
@@ -147,8 +172,12 @@ extension MainWindow {
     @objc func toggleDisclosure(_ sender: NSButton) {
         guard rows.indices.contains(sender.tag), saveNotes() else { return }
         if case .disk(let url, true) = rows[sender.tag] {
-            if workspace.state.expandedDirectories.contains(url) { workspace.state.expandedDirectories.remove(url) }
-            else { workspace.state.expandedDirectories.insert(url); workspace.invalidateDirectories() }
+            if workspace.state.expandedDirectories.contains(url) {
+                workspace.state.expandedDirectories.remove(url)
+            } else {
+                workspace.state.expandedDirectories.insert(url)
+                workspace.invalidateDirectories()
+            }
             refreshNotes(preferredID: selectedID)
             return
         }
@@ -159,8 +188,13 @@ extension MainWindow {
         search.stringValue = ""
         if wasOpen {
             expanded.remove(parent)
-            if diskSelection == nil && activeFile == nil && isInside(scope, ancestor: parent) { scope = parent; clearEditor() }
-        } else { expandPath(parent) }
+            if diskSelection == nil && activeFile == nil && isInside(scope, ancestor: parent) {
+                scope = parent
+                clearEditor()
+            }
+        } else {
+            expandPath(parent)
+        }
         refreshNotes(preferredID: selectedID)
     }
 
@@ -191,8 +225,8 @@ extension MainWindow {
             add("New Text File on Disk…", #selector(newTextFile(_:)))
             add("New Subfolder…", #selector(newSubfolder(_:)))
             menu.addItem(.separator())
-            add("Rename…", #selector(renameFolder(_:)))
             if id != store.defaultFolderID {
+                add("Rename…", #selector(renameFolder(_:)))
                 add("Move Folder…", #selector(moveFolder(_:)))
                 menu.addItem(.separator())
                 add("Delete Folder…", #selector(deleteFolder(_:)))
@@ -219,7 +253,11 @@ extension MainWindow {
         guard saveNotes() else { return }
         if focused { toggleFocus(nil) }
         let wasTrash = showingTrash
-        if !wasTrash { lastFolder = scope; lastNoteID = selectedID; lastActiveReference = activeReference }
+        if !wasTrash {
+            lastFolder = scope
+            lastNoteID = selectedID
+            lastActiveReference = activeReference
+        }
         clearEditor()
         search.stringValue = ""
         if wasTrash {
@@ -236,8 +274,14 @@ extension MainWindow {
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !loadingNote else { return }
         let row = table.selectedRow
-        guard saveNotes() else { refreshNotes(preferredID: selectedID); return }
-        guard rows.indices.contains(row) else { clearEditor(); return }
+        guard saveNotes() else {
+            refreshNotes(preferredID: selectedID)
+            return
+        }
+        guard rows.indices.contains(row) else {
+            clearEditor()
+            return
+        }
         switch rows[row] {
         case .folder(let parent):
             if (parent == .trash) != showingTrash { search.stringValue = "" }
@@ -251,9 +295,12 @@ extension MainWindow {
             loadNote(id, in: parent)
         case .disk(let url, let directory):
             if directory {
-                clearEditor(); diskSelection = url
+                clearEditor()
+                diskSelection = url
                 updateControls()
-            } else { openDiskFile(url) }
+            } else {
+                openDiskFile(url)
+            }
         }
     }
 
@@ -268,9 +315,13 @@ extension MainWindow {
         noteKinds = Dictionary(uniqueKeysWithValues: (active + trash).map { ($0.id, $0.documentKind) })
         var next: [ExplorerRow] = []
         var depths: [Int] = []
-        func append(_ row: ExplorerRow, depth: Int) { next.append(row); depths.append(depth) }
+        func append(_ row: ExplorerRow, depth: Int) {
+            next.append(row)
+            depths.append(depth)
+        }
         func matches(_ note: Note) -> Bool {
-            query.isEmpty || note.text.localizedCaseInsensitiveContains(query) || note.title.localizedCaseInsensitiveContains(query)
+            query.isEmpty || note.text.localizedCaseInsensitiveContains(query)
+                || note.title.localizedCaseInsensitiveContains(query)
                 || (keepEditedMatch && note.id == preferredID)
         }
         // Search keeps ancestor folders visible and temporarily expands the tree.
@@ -279,7 +330,10 @@ extension MainWindow {
             let first = roots.remove(at: index)
             roots.insert(first, at: 0)
         }
-        enum Pending { case folder(Folder, Int), note(Note, Scope, Int) }
+        enum Pending {
+            case folder(Folder, Int)
+            case note(Note, Scope, Int)
+        }
         var stack: [Pending] = roots.reversed().map { .folder($0, 0) }
         while !showingTrash, let entry = stack.popLast() {
             switch entry {
@@ -311,42 +365,59 @@ extension MainWindow {
                 switch item {
                 case .folder(let parent): label?.stringValue = title(of: parent)
                 case .note(let id, _): label?.stringValue = noteTitles[id] ?? ""
-                case .disk(let url, _): label?.stringValue = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
+                case .disk(let url, _):
+                    label?.stringValue = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
                 }
             }
             // Update disclosure indicators even for empty folders.
             for (index, item) in rows.enumerated() {
                 if case .disk(let url, true) = item,
-                   let view = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NSTableCellView,
-                   let button = view.subviews.compactMap({ $0 as? NSButton }).first {
+                    let view = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NSTableCellView,
+                    let button = view.subviews.compactMap({ $0 as? NSButton }).first
+                {
                     let open = workspace.state.expandedDirectories.contains(url)
                     button.image = symbolImage(open ? "chevron.down" : "chevron.right", size: 10, weight: .semibold)
                     button.setAccessibilityLabel((open ? "Collapse " : "Expand ") + url.lastPathComponent)
                 }
                 guard case .folder(let parent) = item,
-                      let view = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NSTableCellView,
-                      let button = view.subviews.compactMap({ $0 as? NSButton }).first else { continue }
+                    let view = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NSTableCellView,
+                    let button = view.subviews.compactMap({ $0 as? NSButton }).first
+                else { continue }
                 let open = query.isEmpty ? expanded.contains(parent) : (parent == .trash) == showingTrash
                 button.image = symbolImage(open ? "chevron.down" : "chevron.right", size: 10, weight: .semibold)
                 button.setAccessibilityLabel((open ? "Collapse " : "Expand ") + title(of: parent))
             }
-        } else { table.reloadData() }
-        if let id = preferredID, let index = rows.firstIndex(where: { if case .note(let value, _) = $0 { return value == id }; return false }),
-           case .note(_, let parent) = rows[index] {
+        } else {
+            table.reloadData()
+        }
+        if let id = preferredID,
+            let index = rows.firstIndex(where: {
+                if case .note(let value, _) = $0 { return value == id }
+                return false
+            }),
+            case .note(_, let parent) = rows[index]
+        {
             scope = parent
             table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
             if !unchanged { table.scrollRowToVisible(index) }
             loadingNote = false
             loadNote(id, in: parent)
         } else if !showingTrash, let disk = diskSelection ?? activeFile {
-            if let index = rows.firstIndex(where: { if case .disk(let url, _) = $0 { return url == disk }; return false }) {
+            if let index = rows.firstIndex(where: {
+                if case .disk(let url, _) = $0 { return url == disk }
+                return false
+            }) {
                 table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-            } else { table.deselectAll(nil) }
+            } else {
+                table.deselectAll(nil)
+            }
             loadingNote = false
         } else {
             if let index = rows.firstIndex(of: .folder(scope)) {
                 table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-            } else { table.deselectAll(nil) }
+            } else {
+                table.deselectAll(nil)
+            }
             loadingNote = false
             clearEditor()
         }
@@ -367,19 +438,24 @@ extension MainWindow {
         return item
     }
 
-    func dropTarget(_ info: NSDraggingInfo, row: Int,
-                            operation: NSTableView.DropOperation) -> DropTarget? {
+    func dropTarget(
+        _ info: NSDraggingInfo, row: Int,
+        operation: NSTableView.DropOperation
+    ) -> DropTarget? {
         guard !showingTrash, let source = info.draggingSource as? NSTableView, source === table,
-              let items = info.draggingPasteboard.pasteboardItems, items.count == 1,
-              let payload = items[0].string(forType: explorerDragType) else { return nil }
+            let items = info.draggingPasteboard.pasteboardItems, items.count == 1,
+            let payload = items[0].string(forType: explorerDragType)
+        else { return nil }
         let fields = payload.split(separator: ":", maxSplits: 1)
         guard fields.count == 2, let id = UUID(uuidString: String(fields[1])) else { return nil }
         let parentID: UUID?
         if operation == .on, rows.indices.contains(row), case .folder(.folder(let folder)) = rows[row] {
             parentID = folder
         } else if operation == .above && row == rows.count {
-            parentID = nil // Drop at the end of the tree to promote a folder to root.
-        } else { return nil }
+            parentID = nil  // Drop at the end of the tree to promote a folder to root.
+        } else {
+            return nil
+        }
         switch fields[0] {
         case "folder":
             guard store.canMoveFolder(id: id, to: parentID) else { return nil }
@@ -391,33 +467,45 @@ extension MainWindow {
         }
     }
 
-    func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo,
-                   proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+    func tableView(
+        _ tableView: NSTableView, validateDrop info: NSDraggingInfo,
+        proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation
+    ) -> NSDragOperation {
         // A row is a folder drop target, not an insertion/reordering target.
         if rows.indices.contains(row), case .folder(.folder(_)) = rows[row],
-           dropTarget(info, row: row, operation: .on) != nil {
+            dropTarget(info, row: row, operation: .on) != nil
+        {
             tableView.setDropRow(row, dropOperation: .on)
             return .move
         }
         return dropTarget(info, row: row, operation: operation) == nil ? [] : .move
     }
 
-    func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo,
-                   row: Int, dropOperation operation: NSTableView.DropOperation) -> Bool {
+    func tableView(
+        _ tableView: NSTableView, acceptDrop info: NSDraggingInfo,
+        row: Int, dropOperation operation: NSTableView.DropOperation
+    ) -> Bool {
         guard let target = dropTarget(info, row: row, operation: operation), saveNotes() else { return false }
         do {
             switch target.item {
             case .folder(let id):
                 try store.moveFolder(id: id, to: target.parentID)
-                clearEditor(); selectFolder(id)
+                clearEditor()
+                selectFolder(id)
             case .document(let id):
                 guard let destination = target.parentID else { return false }
                 try store.moveNote(id: id, to: destination)
-                clearEditor(); scope = .folder(destination); expandPath(scope); search.stringValue = ""
+                clearEditor()
+                scope = .folder(destination)
+                expandPath(scope)
+                search.stringValue = ""
                 refreshNotes(preferredID: id)
             }
             return true
-        } catch { show(error); return false }
+        } catch {
+            show(error)
+            return false
+        }
     }
 
     @objc func searchChanged(_ sender: Any?) {
@@ -429,6 +517,19 @@ extension MainWindow {
     }
     @objc func findNotes(_ sender: Any?) {
         if focused { toggleFocus(nil) }
+        searchBarVisible = true
+        layoutBody()
         window.makeFirstResponder(search)
+    }
+    @objc func toggleWorkspaceSearch(_ sender: Any?) {
+        if focused || !searchBarVisible {
+            findNotes(sender)
+            return
+        }
+        guard saveNotes() else { return }
+        searchBarVisible = false
+        search.stringValue = ""
+        refreshNotes(preferredID: selectedID)
+        window.makeFirstResponder(editor)
     }
 }

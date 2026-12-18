@@ -18,20 +18,25 @@ struct WorkspaceState: Codable, Equatable {
         var seen = Set<URL>()
         result.roots = roots.prefix(64).compactMap { raw in
             guard let url = try? fileSystem.selectedURL(raw), (try? fileSystem.isDirectory(url)) == true,
-                  seen.insert(url).inserted else { return nil }
+                seen.insert(url).inserted
+            else { return nil }
             return url
         }
-        result.expandedDirectories = Set(expandedDirectories.compactMap { raw in
-            guard let path = try? fileSystem.selectedURL(raw), (try? fileSystem.isDirectory(path)) == true,
-                  result.roots.contains(where: { LocalFileSystem.contains($0, path) }) else { return nil }
-            return path
-        })
+        result.expandedDirectories = Set(
+            expandedDirectories.compactMap { raw in
+                guard let path = try? fileSystem.selectedURL(raw), (try? fileSystem.isDirectory(path)) == true,
+                    result.roots.contains(where: { LocalFileSystem.contains($0, path) })
+                else { return nil }
+                return path
+            })
         result.expandedNoteFolders.formIntersection(folders)
         func validated(_ ref: DocumentReference) -> DocumentReference? {
             switch ref {
             case .note(let id): return notes.contains(id) ? ref : nil
             case .file(let raw):
-                guard let url = try? fileSystem.selectedURL(raw), (try? fileSystem.isDirectory(url)) == false else { return nil }
+                guard let url = try? fileSystem.selectedURL(raw), (try? fileSystem.isDirectory(url)) == false else {
+                    return nil
+                }
                 return .file(url)
             }
         }
@@ -57,9 +62,17 @@ struct FileWorkingCopy {
         text = revision.text
     }
     mutating func observe(_ revision: LocalFileSystem.Revision?) {
-        guard let revision = revision else { conflicted = true; return }
-        if dirty { conflicted = baseline != revision }
-        else { baseline = revision; text = revision.text; conflicted = false }
+        guard let revision = revision else {
+            conflicted = true
+            return
+        }
+        if dirty {
+            conflicted = baseline != revision
+        } else {
+            baseline = revision
+            text = revision.text
+            conflicted = false
+        }
     }
     mutating func save(using fs: LocalFileSystem, at url: URL) throws {
         guard dirty else { return }
@@ -84,11 +97,14 @@ final class Workspace {
     private var persisted: WorkspaceState?
     init(fileSystem: LocalFileSystem, notes: Set<UUID>, folders: Set<UUID>, defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        let restored = defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(WorkspaceState.self, from: $0) } ?? WorkspaceState()
+        let restored =
+            defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(WorkspaceState.self, from: $0) }
+            ?? WorkspaceState()
         state = restored.sanitized(fileSystem: fileSystem, notes: notes, folders: folders)
     }
     func persist() {
         guard persisted != state, let data = try? JSONEncoder().encode(state) else { return }
-        defaults.set(data, forKey: Self.key); persisted = state
+        defaults.set(data, forKey: Self.key)
+        persisted = state
     }
 }

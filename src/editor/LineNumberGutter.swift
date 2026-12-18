@@ -14,7 +14,8 @@ final class LineNumberGutter: NSView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard active, let editor = editor, let layout = editor.layoutManager,
-              let container = editor.textContainer else { return }
+            let container = editor.textContainer
+        else { return }
         let origin = editor.textContainerOrigin
         let visible = editor.visibleRect
         let inContainer = visible.offsetBy(dx: -origin.x, dy: -origin.y)
@@ -24,12 +25,15 @@ final class LineNumberGutter: NSView {
         let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
         func number(_ line: Int, _ rect: NSRect) {
             let y = convert(NSPoint(x: 0, y: rect.minY + origin.y), from: editor).y
-            let label = NSAttributedString(string: String(line + 1), attributes: [
-                .font: font, .foregroundColor: line == current ? currentColor : numberColor
-            ])
+            let label = NSAttributedString(
+                string: String(line + 1),
+                attributes: [
+                    .font: font, .foregroundColor: line == current ? currentColor : numberColor,
+                ])
             let dimensions = label.size()
-            let point = NSPoint(x: bounds.maxX - dimensions.width - 9,
-                                y: y + max(0, (rect.height - dimensions.height) / 2))
+            let point = NSPoint(
+                x: bounds.maxX - dimensions.width - 9,
+                y: y + max(0, (rect.height - dimensions.height) / 2))
             if point.y + dimensions.height >= dirtyRect.minY && point.y <= dirtyRect.maxY {
                 label.draw(at: point)
             }
@@ -46,8 +50,9 @@ final class LineNumberGutter: NSView {
         // extra fragment rather than a glyph range.
         if index.starts.last == index.length {
             let rect = layout.extraLineFragmentRect
-            if rect.height > 0 { number(index.starts.count - 1, rect) }
-            else if index.length == 0 {
+            if rect.height > 0 {
+                number(index.starts.count - 1, rect)
+            } else if index.length == 0 {
                 number(0, NSRect(x: 0, y: 0, width: 1, height: font.ascender - font.descender + font.leading))
             }
         }
