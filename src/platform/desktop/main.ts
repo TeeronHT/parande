@@ -1,0 +1,159 @@
+import {
+    app,
+    BrowserWindow,
+    dialog,
+    ipcMain,
+    Menu,
+    session,
+    type IpcMainEvent,
+    type IpcMainInvokeEvent,
+} from 'electron'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { homedir } from 'node:os'
+import { Disk } from './files.js'
+import { Shells } from './shell.js'
+import { readFile, writeFile, rename } from 'node:fs/promises'
+import { filename } from '../../core/types.js'
+
+const root = join(app.getPath('appData'), 'Parande Desktop')
+app.setPath('userData', root)
+if (!app.requestSingleInstanceLock()) app.quit()
+else
+    app.whenReady().then(() => {
+        const page = pathToFileURL(join(import.meta.dirname, '../../interface/index.html')).href
+        const disk = new Disk([root, join(app.getPath('appData'), 'Parande', 'notebook')])
+        const win = new BrowserWindow({
+            title: 'Parande',
+            width: 1190,
+            height: 780,
+            minWidth: 640,
+            minHeight: 440,
+            backgroundColor: '#18191b',
+            autoHideMenuBar: true,
+            webPreferences: {
+                preload: join(import.meta.dirname, 'preload.cjs'),
+                contextIsolation: true,
+                sandbox: true,
+                nodeIntegration: false,
+            },
+        })
+        const wc = win.webContents
+        const shells = new Shells((id, data, exit) => {
+            if (!wc.isDestroyed()) wc.send('output', id, data, exit)
+        })
+        session.defaultSession.setPermissionRequestHandler((_wc, _p, respond) => respond(false))
+        wc.setWindowOpenHandler(() => ({ action: 'deny' }))
+        wc.on('will-navigate', (event) => event.preventDefault())
+        wc.on('will-attach-webview', (event) => event.preventDefault())
+        if (process.platform === 'darwin')
+            Menu.setApplicationMenu(
+                Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]),
+            )
+        else Menu.setApplicationMenu(null)
+        const trusted = (event: IpcMainEvent | IpcMainInvokeEvent) =>
+            event.sender === wc && event.senderFrame === wc.mainFrame && event.senderFrame.url === page
+        function handle(name: string, fn: (...args: any[]) => unknown) {
+            ipcMain.handle(name, (event, ...args) => {
+                if (!trusted(event)) throw Error('Invalid sender.')
+                return fn(...args)
+            })
+        }
+        handle('pick', async (folder) => {
+            const result = await dialog.showOpenDialog(win, {
+                properties: folder ? ['openDirectory'] : ['openFile', 'multiSelections'],
+            })
+            return Promise.all(result.filePaths.map((path) => disk.grant(path)))
+        })
+        handle('saveAs', async (name, text) => {
+            const out = await dialog.showSaveDialog(win, {
+                title: 'Save to a new file',
+                defaultPath: filename(name),
+            })
+            if (!out.canceled && out.filePath) return disk.newFile(out.filePath, text)
+        })
+        // Persist only previously authorized entries, never paths supplied by a page.
+        const last = join(root, 'workspace.json')
+        handle('remember', async (roots: string[], tabs: string[], active?: string) => {
+            const paths = async (ids: string[]) => {
+                const result: string[] = []
+                for (const id of ids.slice(0, 64)) {
+                    try {
+                        result.push((await disk.access(id)).path)
+                    } catch {
+                        continue
+                    }
+                }
+                return result
+            }
+            const state = {
+                roots: await paths(roots),
+                tabs: await paths(tabs),
+                active: active ? (await paths([active]))[0] : undefined,
+            }
+            await writeFile(last + '.tmp', JSON.stringify(state), { mode: 0o600 })
+            await rename(last + '.tmp', last)
+        })
+        handle('restore', async () => {
+            const empty = { roots: [], tabs: [] }
+            try {
+                const saved = JSON.parse(await readFile(last, 'utf8'))
+                const entries = async (paths: string[]) => {
+                    const result = []
+                    for (const path of paths.slice(0, 64)) {
+                        try {
+                            result.push(await disk.grant(path))
+                        } catch {
+                            continue
+                        }
+                    }
+                    return result
+                }
+                const roots = await entries(saved.roots),
+                    tabs = await entries(saved.tabs)
+                return { roots, tabs, active: tabs.find((t) => t.path === saved.active)?.id }
+            } catch {
+                return empty
+            }
+        })
+        handle('list', disk.list.bind(disk))
+        handle('read', disk.read.bind(disk))
+        handle('write', disk.write.bind(disk))
+        handle('create', disk.create.bind(disk))
+        handle('start', async (id, cols, rows) => shells.start(id ? await disk.cwd(id) : homedir(), cols, rows))
+        let approved = false
+        ipcMain.on('input', (e, id, data) => {
+            if (trusted(e)) shells.input(id, data)
+        })
+        ipcMain.on('resize', (e, id, cols, rows) => {
+            if (trusted(e))
+                try {
+                    shells.resize(id, cols, rows)
+                } catch {}
+        })
+        ipcMain.on('stop', (e, id) => {
+            if (trusted(e)) shells.stop(id)
+        })
+        ipcMain.on('approved', (e) => {
+            if (trusted(e)) {
+                approved = true
+                win.close()
+            }
+        })
+        win.on('close', (event) => {
+            if (!approved && !wc.isCrashed() && wc.getURL() === page && !wc.isLoading()) {
+                event.preventDefault()
+                wc.send('closing')
+            }
+        })
+        wc.on('render-process-gone', () => shells.close())
+        win.on('closed', () => {
+            shells.close()
+            app.quit()
+        })
+        app.on('second-instance', () => {
+            win.restore()
+            win.focus()
+        })
+        void win.loadURL(page)
+    })

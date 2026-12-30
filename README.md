@@ -1,62 +1,64 @@
-# Parande (پرنده)
+# Parande
 
-Parande is a native macOS application for working with files and writing notes. The project is written in Swift using AppKit, with an emphasis on implementing its application-level components ourselves and using native system facilities where appropriate.
+Parande is a local workspace for notes, files and a terminal. The desktop application uses Electron. The browser version runs the same editor and workspace without a local shell.
 
-## Build
+## Getting started
 
-Requires macOS and Xcode. The current deployment target is macOS 14.0. The project has no third-party runtime dependencies.
+Use Node.js 24 and npm. Run these commands in the directory containing package.json.
 
-```sh
-make build
-make run
-make test
-make release
-```
+~~~sh
+npm ci
+npm test
+npm run test:ui
+npm start
+~~~
 
-Builds are quiet by default; use `VERBOSE=1` for the full Xcode output. `make release` builds the optimized application but does not launch it. `make run CONFIGURATION=Release` does both. The build products are under `build/derived-data/Build/Products/`. Open `Parande.xcodeproj` to work in Xcode directly.
+Use a second shell for the browser version.
 
-`make test-portable` runs the storage, filesystem, recovery, line-index, lexer, code-editing and search tests with `swiftc`. On Linux it uses a test notebook codec; native AppKit and RTF behavior are covered by XCTest on macOS. `make format` applies the project's Swift formatting configuration.
+~~~sh
+npm run web
+~~~
 
-## Data
+Open [127.0.0.1:4173](http://127.0.0.1:4173/). The development server binds to the loopback interface. A Chromium browser provides the most complete local file support. Browsers without writable file handles can open a file and download an edited copy using Save As. Some browsers reserve shortcuts such as Command-W and Command-N.
 
-Notes are stored as RTF files in `~/Library/Application Support/Parande/notebook/`. Ordinary files remain in their original locations. Notes autosave; ordinary files are saved with Command-S.
+The Makefile provides the same development workflow through make test, make run and make web. The first install and first Electron launch need network access. The application has no account or hosted service. Linux may need Python 3, make, a C++ compiler and Node headers for node-pty. The macOS build uses the bundled native helper on supported architectures.
 
-Open documents retain independent editing state until their tabs close. Unsaved ordinary-file changes are checkpointed separately in `recovery/` and restored as working copies on launch. If the original changed or disappeared, Save Copy As can preserve the recovered text without replacing the original. Recovery files are local and contain document contents; they are not encrypted or a substitute for backups.
+## Moving from Swift
 
-## Editor
+Use a fresh directory. This is the complete TypeScript source tree. The old build products, Swift sources, Xcode project and test targets are unnecessary here. The optional Git bundle contains the Swift checkpoint.
 
-Code defaults to a 14-point system monospace font. Syntax colors are transient TextKit attributes, not source formatting. Notes retain their own line/selection formatting. Use `⌘=` and `⌘−` to scale the editor and gutter together between 75% and 175%. `⌘0` resets the scale. Notes and wrapped files reflow, while the Explorer, tabs and status bar stay fixed. This leaves stored text and note sizes unchanged.
-
-The View menu controls word wrap, spaces/tabs and tab width. Command-/ toggles line comments in supported languages. Tab and Shift-Tab indent and outdent; Return carries indentation. The status bar shows the detected language, cursor position and zoom.
-
-The lightweight lexer supports Swift, Python, C/C++, Java, JavaScript/TypeScript, JSON, shell, Markdown, HTML, CSS, YAML and TOML. It is not a compiler or a complete language grammar; interpolation, regex literals, heredocs and other advanced constructs may be highlighted imperfectly. Highlighting and bracket matching are disabled for files above 512 Ki UTF-16 code units and for dense files with over 50,000 tokens or over 50,000 line breaks. Unknown extensions remain plain text.
+The old notebook stays under ~/Library/Application Support/Parande/notebook on macOS. Right-click **Notes** in the Explorer and choose **Import RTF notes…** to copy selected notes. Import accepts the plain text and common formatting used by the Swift notebook. It approximates font sizes, omits folder structure and skips unsupported attachments. Check the imported copies and retain the originals. Repeating an import creates another copy.
 
 ## Working in Parande
 
-| Shortcut | Action |
-| --- | --- |
-| ⌘F / ⌥⌘F | Find / replace in the current document |
-| ⌘G / ⇧⌘G | Next / previous match |
-| ⇧⌘F | Search open buffers, notes and files under the workspace folders |
-| ⌘P | Open by file name or note title |
-| ⌃G | Go to a logical line |
-| ⌘[ / ⌘] | Back / forward between documents |
-| ⇧⌘T | Reopen a closed tab |
-| ⌘B / ⌥⌘B | Toggle Explorer / bold in a note |
-| ⌘, | Settings |
+| Action | macOS | Windows and Linux |
+| --- | --- | --- |
+| New file | ⌘N | Ctrl N |
+| New note | ⇧⌘N | Ctrl Shift N |
+| Open file or folder | ⌘O or ⇧⌘O | Ctrl O or Ctrl Shift O |
+| Save or Save As | ⌘S or ⇧⌘S | Ctrl S or Ctrl Shift S |
+| Find in document | ⌘F | Ctrl F |
+| Find and replace | ⌥⌘F | Ctrl H |
+| Workspace search | ⇧⌘F | Ctrl Shift F |
+| Quick Open | ⌘P | Ctrl P |
+| Go to line with Find closed | ⌘G | Ctrl G |
+| Close or reopen a tab | ⌘W or ⇧⌘T | Ctrl W or Ctrl Shift T |
+| Toggle line comments | ⌘/ | Ctrl / |
+| Scale editor and gutter | ⌘+ or ⌘− | Ctrl + or Ctrl − |
+| Reset display scale | ⌘0 | Ctrl 0 |
+| Toggle terminal | Control + backtick | Ctrl + backtick |
+| New terminal | Control + Shift + backtick | Ctrl Shift + backtick |
 
-Use Return to select a match or open a result. In a results list, use the arrow keys from the search field or double-click a row. Escape closes the panel. Find supports case matching, whole words and regular expressions. With regex enabled, use `$1` for the first capture. Replace All applies to the active document in one undo step. Workspace search only reads documents.
+The plus button creates a note. Right-click it for additional actions. A folder's context menu creates files and directories inside it. Use the gear to change the theme, indentation, line numbers, word wrap, pairing or tab restoration. The Explorer search checks notes, open buffers and workspace files. Find stays attached to the current document.
 
-Settings include the code font and size, tab width, spaces, wrapping, line numbers, bracket completion, syntax colors, theme, exclusions and session restoration. Exclusions match exact file or folder names separated by commas. Open buffers are always included. Starting fresh still recovers unsaved work. File → Open Recent keeps up to 24 local paths and has a Clear Recents command.
+Notes autosave locally. Use the note toolbar to style a selection or change the size of a line. Code colors and zoom affect only the display. Save ordinary files explicitly. Save As creates a separate copy. When a file changes externally, saving checks the original revision. Keep your edits with Save As if there is a conflict.
 
-Use the Explorer context menu to copy paths, reveal files, duplicate the saved version, rename, move, or send items to macOS Trash. Drag a disk item onto a folder in the Explorer to move it. Save affected tabs first. Removing a workspace folder leaves its contents on disk.
+The desktop terminal opens below the editor. Drag its upper edge to resize it. The close icon hides the panel and the trash button ends the selected session. Up to six sessions can run at once. A shell starts in the selected folder, the active file's directory, the first workspace folder or your home directory. Commands have the same filesystem access as your account. Your shell configuration and history settings apply.
 
-## Organization
+## Local data
 
-- `src/application/` — application lifecycle and menus
-- `src/interface/` — window, Explorer and tabs
-- `src/workspace/` — workspace and document sessions
-- `src/editor/` — text editing and formatting
-- `src/storage/` — notes, filesystem and recovery
-- `tests/` — regression tests
-- `docs/` — architecture and development conventions
+Desktop notes and recovery copies use IndexedDB in the Parande Desktop profile. On macOS the profile is under ~/Library/Application Support/Parande Desktop. A small workspace.json records authorized paths on a normal quit when restoration is enabled. Recovered files open separately. Review them and save to a new name.
+
+Browser notes belong to the browser profile and origin, including the port. Browser and desktop data are separate. Clearing site data removes browser notes and drafts. Neither storage area is an encrypted backup. Keep separate copies of important work.
+
+The current limits and remaining parity work are in [ROADMAP.md](ROADMAP.md).

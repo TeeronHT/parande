@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta
+            http-equiv="Content-Security-Policy"
+            content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
+        />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <title>Parande</title>
+        <link rel="stylesheet" href="./style.css" />
+        <script type="module" src="./main.js"></script>
+    </head>
+    <body>
+        <header>
+            <div class="brand">
+                <svg
+                    viewBox="0 0 32 32"
+                    width="25"
+                    height="25"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.65"
+                    stroke-linejoin="round"
+                >
+                    <path d="M2 6l13 6 8-7 7 4-5 1-5 11-14 6 6-9zM2 6l18 15-5-9M12 18l8 3" /></svg
+                >Parande
+            </div>
+            <div class="command">
+                <button id="back" data-icon="left" title="Back"></button
+                ><button id="forward" data-icon="right" title="Forward"></button>
+                <button id="quick" title="Quick Open" data-icon="search">
+                    <span>Go to file</span><kbd>⌘ P</kbd>
+                </button>
+            </div>
+            <div class="actions">
+                <button id="toggleSide" data-icon="side" title="Toggle sidebar"></button
+                ><button id="toggleTerm" data-icon="bottom" title="Toggle terminal (Control + backtick)"></button
+                ><button id="settings" data-icon="gear" title="Settings"></button>
+            </div>
+        </header>
+        <main>
+            <nav>
+                <button id="explore" class="on" data-icon="files" title="Explorer"></button>
+                <button id="search" data-icon="search" title="Search workspace"></button>
+                <button id="notes" data-icon="note" title="Notes"></button>
+                <button id="term" data-icon="term" title="Terminal"></button>
+                <div class="fill"></div>
+                <button id="trash" data-icon="trash" title="Trash"></button>
+            </nav>
+            <aside id="sidebar">
+                <div class="bar">
+                    <strong id="sideTitle">Explorer</strong><span class="fill"></span>
+                    <button id="newNote" data-icon="plus" title="New note"></button>
+                    <button id="openFile" data-icon="file" title="Open file"></button>
+                    <button id="openFolder" data-icon="folderOpen" title="Open folder"></button>
+                    <button id="refresh" data-icon="refresh" title="Refresh Explorer"></button>
+                </div>
+                <div id="searchBox" hidden>
+                    <input
+                        id="query"
+                        placeholder="Search workspace"
+                        aria-label="Search workspace"
+                        autocomplete="off"
+                    /><small id="count"></small>
+                </div>
+                <div id="tree"></div>
+                <div id="sizer"></div>
+            </aside>
+            <section id="work">
+                <div id="tabs"></div>
+                <div id="editor">
+                    <div id="blank" hidden>
+                        <div>
+                            <button id="emptyNote" data-icon="note">New note</button
+                            ><button id="emptyFile" data-icon="folderOpen">Open file</button>
+                        </div>
+                    </div>
+                    <div id="format" hidden>
+                        <select id="size" title="Text size" aria-label="Text size">
+                            <option value="1">12</option>
+                            <option value="2">14</option>
+                            <option selected value="3">16</option>
+                            <option value="4">20</option>
+                            <option value="5">24</option>
+                            <option value="6">32</option>
+                            <option value="7">44</option>
+                        </select>
+                        <i></i>
+                        <button data-format="bold" title="Bold"><b>B</b></button>
+                        <button data-format="italic" title="Italic"><em>I</em></button>
+                        <button data-format="underline" title="Underline"><u>U</u></button>
+                        <i></i
+                        ><button data-format="insertUnorderedList" data-icon="list" title="Bulleted list"></button>
+                        <button data-format="removeFormat" data-icon="clear" title="Clear formatting"></button>
+                        <div class="fill"></div>
+                        <button id="exportNote" title="Export as text" data-icon="download"></button>
+                    </div>
+                    <div id="documents"></div>
+                    <div id="find" hidden>
+                        <div>
+                            <button id="expand" data-icon="right" title="Show Replace"></button
+                            ><input id="needle" placeholder="Find" aria-label="Find" autocomplete="off" /><button
+                                id="case"
+                                title="Match case"
+                            >
+                                Aa</button
+                            ><button id="word" title="Whole word">ab</button><small id="total"></small
+                            ><button id="prev" data-icon="up" title="Previous"></button
+                            ><button id="next" data-icon="down" title="Next"></button
+                            ><button id="closeFind" data-icon="close" title="Close Find"></button>
+                        </div>
+                        <div id="replaceRow" hidden>
+                            <input id="replacement" aria-label="Replace" placeholder="Replace" /><button id="one">
+                                Replace</button
+                            ><button id="all">All</button>
+                        </div>
+                    </div>
+                </div>
+                <section id="panel" hidden>
+                    <div id="divider"></div>
+                    <div class="bar">
+                        <strong>Terminal</strong><span class="fill"></span>
+                        <select id="shells" aria-label="Terminal sessions"></select>
+                        <button id="plusTerm" data-icon="plus" title="New terminal"></button>
+                        <button id="kill" data-icon="trash" title="Close terminal"></button>
+                        <button id="hideTerm" data-icon="close" title="Hide terminal"></button>
+                    </div>
+                    <div id="screen" role="textbox" aria-label="Local terminal" tabindex="0"></div>
+                </section>
+            </section>
+        </main>
+        <footer>
+            <span id="platform"></span><span id="status" role="status"></span><span class="fill"></span
+            ><span id="position"></span><button id="zoomReset">100%</button><span id="encoding"></span
+            ><span id="language"></span>
+        </footer>
+        <div id="toast" hidden role="alert"></div>
+        <div id="menu" hidden></div>
+        <dialog id="prompt">
+            <form method="dialog">
+                <label for="answer"></label><input id="answer" required autocomplete="off" />
+                <div>
+                    <button value="cancel" formnovalidate>Cancel</button
+                    ><button class="primary" value="ok">OK</button>
+                </div>
+            </form>
+        </dialog>
+        <dialog id="prefs">
+            <form method="dialog">
+                <h3>Settings</h3>
+                <label
+                    >Color theme<select id="theme">
+                        <option>Graphite</option>
+                        <option>Ocean</option>
+                        <option>Forest</option>
+                        <option>Violet</option>
+                    </select></label
+                >
+                <label
+                    >Tab width<select id="width">
+                        <option>2</option>
+                        <option>4</option>
+                        <option>8</option>
+                    </select></label
+                >
+                <label>Insert spaces<input type="checkbox" id="spaces" /></label>
+                <label>Word wrap<input type="checkbox" id="wrap" /></label>
+                <label>Line numbers<input type="checkbox" id="numbers" /></label>
+                <label>Syntax colors<input type="checkbox" id="colors" /></label>
+                <label>Restore tabs on launch<input type="checkbox" id="restore" /></label>
+                <label>Pair brackets<input type="checkbox" id="pairs" /></label>
+                <div><button class="primary">Done</button></div>
+            </form>
+        </dialog>
+    </body>
+</html>

@@ -1,9 +1,8 @@
 /build/
-/.build/
-/DerivedData/
+/node_modules/
+/dist/
 .DS_Store
-xcuserdata/
-*.xcuserstate
-*.xcresult
-test.txt
+*.log
 ROADMAP.md
+test.txt
+.env

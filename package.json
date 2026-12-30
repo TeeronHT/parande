@@ -1,0 +1,26 @@
+{
+  "name": "parande",
+  "productName": "Parande",
+  "version": "0.5.2",
+  "private": true,
+  "type": "module",
+  "main": "build/src/platform/desktop/main.js",
+  "engines": {
+    "node": ">=22.16"
+  },
+  "scripts": {
+    "build": "tsc && node scripts/assets.mjs",
+    "start": "npm run build && electron .",
+    "web": "npm run build && node scripts/web.mjs",
+    "test": "npm run build && node --test build/tests/*.test.js",
+    "test:ui": "npm run build && electron tests/smoke.cjs"
+  },
+  "dependencies": {
+    "node-pty": "1.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "electron": "45.8.3",
+    "typescript": "6.0.3"
+  }
+}
