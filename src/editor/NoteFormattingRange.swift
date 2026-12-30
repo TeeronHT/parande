@@ -1,7 +1,7 @@
 import Foundation
 
-/// Logical lines, not visual wrapping. Selection ending at the next line's
-/// start does not include that next line. The empty final line has no span.
+// Logical lines, not visual wrapping. Selection ending at the next line's
+// start does not include that next line. The empty final line has no span.
 enum NoteFormattingRange {
     static func lines(in text: String, selection: NSRange) -> NSRange? {
         let index = EditorLineIndex(text)

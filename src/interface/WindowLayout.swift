@@ -103,7 +103,7 @@ extension MainWindow {
         style(focusButton)
         focusButton.font = .systemFont(ofSize: 15, weight: .semibold)
         findButton.target = self
-        findButton.action = #selector(toggleWorkspaceSearch(_:))
+        findButton.action = #selector(findInWorkspace(_:))
         style(findButton, hint: "Search workspace")
         findButton.image = symbolImage("magnifyingglass", size: 22, weight: .regular)
         findButton.imagePosition = .imageOnly
@@ -205,6 +205,7 @@ extension MainWindow {
             statusBar.addSubview(label)
         }
         positionLabel.alignment = .right
+        positionLabel.lineBreakMode = .byTruncatingHead
 
         for view in [folderButton, newButton, explorerTitle] as [NSView] {
             view.autoresizingMask = []
@@ -218,7 +219,7 @@ extension MainWindow {
         statusBar.addSubview(status)
         let views: [NSView] =
             [
-                activityRail, railRule, navigationBackground, sidebar, writing, gutter,
+                activityRail, railRule, navigationBackground, sidebar, editorSurface,
                 tabScroll, statusBar, statusRule, vertical, navigationBar, search, searchRule,
                 emptyTrashButton, footerRule, headerRule, toolbarRule, sidebarResize,
             ] + formatButtons.map { $0 as NSView }
@@ -297,29 +298,19 @@ extension MainWindow {
         }
         toolbarRule.isHidden = !showFormatting
         place(toolbarRule, NSRect(x: editorX, y: editorTop, width: editorWidth, height: ruleWidth))
-        let gutterWidth: CGFloat =
-            lineNumbers && isTextFile && hasDocument
-            ? max(42, CGFloat(String(lineIndex.starts.count).count) * 9 + 17) : 0
-        let editorHeight = max(0, editorTop - bottom)
-        place(gutter, NSRect(x: editorX, y: bottom, width: gutterWidth, height: editorHeight))
-        gutter.isHidden = gutterWidth == 0
-        place(
-            writing,
-            NSRect(x: editorX + gutterWidth, y: bottom, width: max(0, editorWidth - gutterWidth), height: editorHeight))
-        if isTextFile {
-            let minimum = NSSize(width: writing.contentSize.width, height: 0)
-            if editor.minSize != minimum { editor.minSize = minimum }
-            if editor.frame.width < minimum.width {
-                editor.setFrameSize(NSSize(width: minimum.width, height: editor.frame.height))
-            }
-        }
+        let gutterWidth: CGFloat = lineNumbers && isTextFile && hasDocument
+            ? max(42, CGFloat(String(lineIndex.starts.count).count) * max(9, ceil(codeFontSize * 0.52)) + 17) : 0
+        let paper = NSRect(
+            x: editorX, y: bottom, width: editorWidth, height: max(0, editorTop - bottom))
+        editorSurface.arrange(in: paper, scale: editorScale, gutterWidth: gutterWidth)
         place(statusBar, NSRect(x: 0, y: 0, width: width, height: statusHeight))
         place(statusRule, NSRect(x: 0, y: statusHeight - ruleWidth, width: width, height: ruleWidth))
         let labelHeight: CGFloat = 17
         let labelY = (statusHeight - labelHeight) / 2
         workspaceLabel.frame = NSRect(x: edgeInset, y: labelY, width: 190, height: labelHeight)
-        positionLabel.frame = NSRect(x: max(0, width - 320), y: labelY, width: 312, height: labelHeight)
-        place(status, NSRect(x: max(200, width - 500), y: labelY, width: 172, height: labelHeight))
+        let positionWidth: CGFloat = 390
+        positionLabel.frame = NSRect(x: width - positionWidth - edgeInset, y: labelY, width: positionWidth, height: labelHeight)
+        place(status, NSRect(x: width - positionWidth - 188, y: labelY, width: 172, height: labelHeight))
         gutter.needsDisplay = true
         place(footerRule, NSRect(x: railWidth, y: footerTop - ruleWidth, width: sidebarWidth, height: ruleWidth))
         footerRule.isHidden = focused || !showingTrash
@@ -340,7 +331,7 @@ extension MainWindow {
         emptyTrashButton.isHidden = !showingTrash || focused
         emptyTrashButton.isEnabled = !store.trashedNotes.isEmpty
         explorerTitle.stringValue = showingTrash ? "TRASH" : "EXPLORER"
-        search.placeholderString = showingTrash ? "Search trash" : "Search workspace"
+        search.placeholderString = showingTrash ? "Filter Trash" : "Filter Explorer"
         workspaceLabel.stringValue = activeFile == nil ? "Local notebook" : "Local filesystem"
         let editing = hasDocument && !showingTrash
         for button in formatButtons {

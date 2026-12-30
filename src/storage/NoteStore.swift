@@ -1,7 +1,7 @@
 import Foundation
 
-/// The codec is injected so the disk organization can be tested without AppKit.
-/// Production always uses RTFNoteCodec; the test codec is never shipped in the app.
+// The codec is injected so the disk organization can be tested without AppKit.
+// Production always uses RTFNoteCodec; the test codec is never shipped in the app.
 @MainActor
 protocol NoteCodec {
     func encode(text: String, styles: [TextStyleRun]) throws -> Data

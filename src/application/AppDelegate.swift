@@ -70,12 +70,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.target = controller
             if shift { item.keyEquivalentModifierMask = [.command, .shift] }
         }
+        add("Settings…", to: appMenu, action: #selector(MainWindow.openPreferences(_:)), key: ",")
+        if let settings = appMenu.items.last {
+            appMenu.removeItem(settings)
+            appMenu.insertItem(settings, at: 0)
+            appMenu.insertItem(.separator(), at: 1)
+        }
         let fileItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
         add("New Note", to: fileMenu, action: #selector(MainWindow.newNote(_:)), key: "n")
         add("New Text File…", to: fileMenu, action: #selector(MainWindow.newTextFile(_:)))
         add("Open File…", to: fileMenu, action: #selector(MainWindow.openFilePanel(_:)), key: "o")
         add("Open Folder…", to: fileMenu, action: #selector(MainWindow.openFolderPanel(_:)), key: "o", shift: true)
+        add("Open Recent…", to: fileMenu, action: #selector(MainWindow.showRecent(_:)))
+        add("Reopen Closed Tab", to: fileMenu, action: #selector(MainWindow.reopenTab(_:)), key: "t", shift: true)
+        add("Reveal in Finder", to: fileMenu, action: #selector(MainWindow.revealActive(_:)))
+        add("Copy Path", to: fileMenu, action: #selector(MainWindow.copyPath(_:)))
+        add("Copy Relative Path", to: fileMenu, action: #selector(MainWindow.copyPath(_:)))
+        fileMenu.items.last?.tag = 1
         add("Import into Notebook…", to: fileMenu, action: #selector(MainWindow.importTextFile(_:)))
         add("Export Note as RTF…", to: fileMenu, action: #selector(MainWindow.exportTextFile(_:)))
         add("Export Notebook…", to: fileMenu, action: #selector(MainWindow.exportNotebook(_:)))
@@ -111,31 +123,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             editMenu.addItem(withTitle: title, action: Selector(action), keyEquivalent: key)
         }
         editMenu.addItem(.separator())
-        add("Find in Workspace", to: editMenu, action: #selector(MainWindow.findNotes(_:)), key: "f")
+        add("Find…", to: editMenu, action: #selector(MainWindow.findInDocument(_:)), key: "f")
+        add("Replace…", to: editMenu, action: #selector(MainWindow.replaceInDocument(_:)), key: "f")
+        editMenu.items.last?.keyEquivalentModifierMask = [.command, .option]
+        add("Find Next", to: editMenu, action: #selector(MainWindow.nextMatch(_:)), key: "g")
+        add("Find Previous", to: editMenu, action: #selector(MainWindow.previousMatch(_:)), key: "g", shift: true)
+        add("Search Workspace…", to: editMenu, action: #selector(MainWindow.findInWorkspace(_:)), key: "f", shift: true)
+        editMenu.addItem(.separator())
+        add("Toggle Line Comment", to: editMenu, action: #selector(MainWindow.toggleCodeComment(_:)), key: "/")
         editItem.submenu = editMenu
         menu.addItem(editItem)
         let formatItem = NSMenuItem()
         let formatMenu = NSMenu(title: "Format")
         add("Bold", to: formatMenu, action: #selector(MainWindow.boldText(_:)), key: "b")
+        formatMenu.items.last?.keyEquivalentModifierMask = [.command, .option]
         add("Italic", to: formatMenu, action: #selector(MainWindow.italicText(_:)), key: "i")
         add("Underline", to: formatMenu, action: #selector(MainWindow.underlineText(_:)), key: "u")
         formatMenu.addItem(.separator())
-        add("Larger Text", to: formatMenu, action: #selector(MainWindow.largerText(_:)), key: "+")
-        add("Smaller Text", to: formatMenu, action: #selector(MainWindow.smallerText(_:)), key: "-")
+        add("Larger Text", to: formatMenu, action: #selector(MainWindow.largerText(_:)))
+        add("Smaller Text", to: formatMenu, action: #selector(MainWindow.smallerText(_:)))
         formatItem.submenu = formatMenu
         menu.addItem(formatItem)
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
         add("Refresh Workspace", to: viewMenu, action: #selector(MainWindow.refreshWorkspace(_:)))
-        add("Toggle Writing Focus", to: viewMenu, action: #selector(MainWindow.toggleFocus(_:)), key: "f", shift: true)
+        add("Toggle Explorer", to: viewMenu, action: #selector(MainWindow.toggleFocus(_:)), key: "b")
+        add("Filter Explorer", to: viewMenu, action: #selector(MainWindow.toggleWorkspaceSearch(_:)))
         add("Line Numbers", to: viewMenu, action: #selector(MainWindow.toggleLineNumbers(_:)))
         add("Monospaced Notes", to: viewMenu, action: #selector(MainWindow.toggleMonospaced(_:)))
+        add("Zoom In", to: viewMenu, action: #selector(MainWindow.zoomIn(_:)), key: "=")
+        add("Zoom Out", to: viewMenu, action: #selector(MainWindow.zoomOut(_:)), key: "-")
+        add("Reset Zoom", to: viewMenu, action: #selector(MainWindow.resetZoom(_:)), key: "0")
+        viewMenu.addItem(.separator())
+        add("Word Wrap", to: viewMenu, action: #selector(MainWindow.toggleCodeWrap(_:)))
+        add("Indent Using Spaces", to: viewMenu, action: #selector(MainWindow.toggleCodeSpaces(_:)))
+        let tabWidthItem = NSMenuItem(title: "Tab Width", action: nil, keyEquivalent: "")
+        let tabWidthMenu = NSMenu(title: "Tab Width")
+        for width in [2, 4, 8] {
+            let item = tabWidthMenu.addItem(withTitle: String(width), action: #selector(MainWindow.setCodeTabWidth(_:)), keyEquivalent: "")
+            item.target = controller
+            item.tag = width
+        }
+        tabWidthItem.submenu = tabWidthMenu
+        viewMenu.addItem(tabWidthItem)
         viewMenu.addItem(.separator())
         let themeItem = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
         themeItem.submenu = controller.makeThemeMenu()
         viewMenu.addItem(themeItem)
         viewItem.submenu = viewMenu
         menu.addItem(viewItem)
+        let goItem = NSMenuItem()
+        let goMenu = NSMenu(title: "Go")
+        add("Back", to: goMenu, action: #selector(MainWindow.goBack(_:)), key: "[")
+        add("Forward", to: goMenu, action: #selector(MainWindow.goForward(_:)), key: "]")
+        add("Quick Open…", to: goMenu, action: #selector(MainWindow.quickOpen(_:)), key: "p")
+        add("Go to Line…", to: goMenu, action: #selector(MainWindow.goToLine(_:)), key: "g")
+        goMenu.items.last?.keyEquivalentModifierMask = [.control]
+        goItem.submenu = goMenu
+        menu.addItem(goItem)
         NSApp.mainMenu = menu
     }
 }

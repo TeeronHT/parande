@@ -142,6 +142,8 @@ extension MainWindow {
             workspace.files.removeValue(forKey: url)
         }
         sessions.removeValue(forKey: ref)
+        closedTabs.append(ref)
+        if closedTabs.count > 20 { closedTabs.removeFirst() }
         openTabs.remove(at: index)
         if activeReference == ref {
             clearEditor()

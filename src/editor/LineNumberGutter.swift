@@ -21,10 +21,11 @@ final class LineNumberGutter: NSView {
         let inContainer = visible.offsetBy(dx: -origin.x, dy: -origin.y)
         let range = layout.glyphRange(forBoundingRect: inContainer, in: container)
         let current = index.line(at: editor.selectedRange().location)
-        let size = max(10, min(14, (editor.font?.pointSize ?? 16) * 0.72))
+        let size = max(8, min(22, (editor.font?.pointSize ?? 14) * 0.78))
         let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
         func number(_ line: Int, _ rect: NSRect) {
-            let y = convert(NSPoint(x: 0, y: rect.minY + origin.y), from: editor).y
+            let fragment = convert(rect.offsetBy(dx: origin.x, dy: origin.y), from: editor)
+            let y = fragment.minY
             let label = NSAttributedString(
                 string: String(line + 1),
                 attributes: [
@@ -33,7 +34,7 @@ final class LineNumberGutter: NSView {
             let dimensions = label.size()
             let point = NSPoint(
                 x: bounds.maxX - dimensions.width - 9,
-                y: y + max(0, (rect.height - dimensions.height) / 2))
+                y: y + max(0, (fragment.height - dimensions.height) / 2))
             if point.y + dimensions.height >= dirtyRect.minY && point.y <= dirtyRect.maxY {
                 label.draw(at: point)
             }

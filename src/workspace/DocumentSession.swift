@@ -1,6 +1,6 @@
 import AppKit
 
-/// A live document owns its TextKit view, undo history and viewport until its tab closes.
+// A live document owns its TextKit view, undo history and viewport until its tab closes.
 @MainActor
 final class DocumentSession {
     let view = NoteTextView()
@@ -11,7 +11,14 @@ final class DocumentSession {
     var monospaced = false
     var noteDirty = false
 
-    init(kind: DocumentKind) { self.kind = kind }
+    init(kind: DocumentKind) {
+        self.kind = kind
+        if kind == .plainText {
+            // Select TextKit 1 before the first drawing pass or storage snapshot.
+            _ = view.layoutManager
+            view.isRichText = false
+        }
+    }
 
     func capture(in scroll: NSScrollView) {
         scrollOrigin = scroll.contentView.bounds.origin

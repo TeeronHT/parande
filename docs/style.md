@@ -6,6 +6,7 @@ Follow the [Swift API Design Guidelines](https://www.swift.org/documentation/api
 - Use four-space indentation, UTF-8, LF, and a soft 120-character line limit. Run `make format`.
 - Prefer `let` and value types where appropriate. Use reference types for shared identity and AppKit objects. Use `guard` for validation and `throws` for recoverable failures.
 - Keep components cohesive; avoid abstractions without a concrete use case. Comments should explain invariants and decisions rather than restate code.
+- Use `//` for line comments or `/* ... */` for longer explanations.
 - Keep UI operations on the main actor and introduce background work at actual blocking boundaries. Do not pass AppKit objects between actors indiscriminately.
 - Use native APIs and implement application-level systems ourselves where reasonable. Review the purpose, license, and maintenance cost of any external dependency before adding it.
 - Do not log document content, paths, credentials or terminal output by default.

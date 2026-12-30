@@ -1,7 +1,7 @@
 import Foundation
 
-/// Recovery is separate from workspace preferences and never writes to the source file.
-/// Each dirty file has one atomic snapshot containing its original revision and exact draft bytes.
+// Recovery is separate from workspace preferences and never writes to the source file.
+// Each dirty file has one atomic snapshot containing its original revision and exact draft bytes.
 final class DraftStore {
     private struct Record: Codable {
         let version: Int
@@ -88,8 +88,8 @@ final class DraftStore {
         records.removeValue(forKey: url)
     }
 
-    /// Restore in memory, even if the original disappeared. A stale baseline blocks Cmd-S;
-    /// the existing Save Copy As command remains available without overwriting anything.
+    // Restore in memory, even if the original disappeared. A stale baseline blocks Cmd-S;
+    // the existing Save Copy As command remains available without overwriting anything.
     @discardableResult
     func restore(into workspace: Workspace, using sourceFS: LocalFileSystem) -> [URL] {
         var restored: [URL] = []

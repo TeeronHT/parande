@@ -19,6 +19,10 @@ struct EditorLineIndexTests {
                 try expect(location.line == line + 1 && location.column == offset - expected[line] + 1)
             }
         }
+        for (text, kind) in [("\r\n\r\n", "CRLF"), ("x\n", "LF"), ("\r\r", "CR"),
+                             ("a\n\r\n", "Mixed"), ("", ""), ("x\u{85}", "Unicode")] {
+            try expect(EditorLineIndex(text).ending == kind)
+        }
         let mixed = "سلام\r\n😀x\nlast\n"
         func lines(_ offset: Int, _ length: Int = 0) -> NSRange? {
             NoteFormattingRange.lines(in: mixed, selection: NSRange(location: offset, length: length))

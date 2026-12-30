@@ -5,23 +5,40 @@ import Foundation
 struct EditorLineIndex {
     private(set) var starts: [Int] = [0]
     private(set) var length = 0
+    private(set) var ending = ""
 
     init(_ text: String = "") { reset(text) }
 
     mutating func reset(_ text: String) {
-        let string = text as NSString
-        length = string.length
+        // Count the original UTF-16 units once, including both halves of CRLF.
+        // The label describes the source. It never normalizes a line ending.
         starts = [0]
-        var position = 0
-        while position < length {
-            var end = 0
-            var contentEnd = 0
-            string.getLineStart(
-                nil, end: &end, contentsEnd: &contentEnd,
-                for: NSRange(location: position, length: 0))
-            guard end > position else { break }
-            if contentEnd < end { starts.append(end) }
-            position = end
+        length = 0
+        var kinds = 0
+        var cr = false
+        for unit in text.utf16 {
+            if cr {
+                kinds |= unit == 10 ? 2 : 4
+                starts.append(unit == 10 ? length + 1 : length)
+            }
+            if unit == 10 && !cr {
+                starts.append(length + 1)
+                kinds |= 1
+            } else if unit == 0x2028 || unit == 0x2029 || unit == 0x85 {
+                starts.append(length + 1)
+                kinds |= 8
+            }
+            cr = unit == 13
+            length += 1
+        }
+        if cr { starts.append(length); kinds |= 4 }
+        switch kinds {
+        case 0: ending = ""
+        case 1: ending = "LF"
+        case 2: ending = "CRLF"
+        case 4: ending = "CR"
+        case 8: ending = "Unicode"
+        default: ending = "Mixed"
         }
     }
 

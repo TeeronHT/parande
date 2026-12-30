@@ -85,6 +85,30 @@ struct LocalFileSystemTests {
         let exactBaseline = try fs.read(exact)
         try verify(exactBaseline.bytes == Data(exactText.utf8))
         try verify(try fs.save(exactBaseline.text, to: exact, expecting: exactBaseline) == exactBaseline)
+        let duplicate = try fs.duplicate(exact, name: "duplicate.txt")
+        let copied = try fs.read(duplicate)
+        try verify(copied.bytes == exactBaseline.bytes && copied.inode != exactBaseline.inode)
+        try reject("duplicate collision") { _ = try fs.duplicate(exact, name: "duplicate.txt") }
+        try reject("duplicate private ancestor") { _ = try fs.duplicate(root, name: "exposed") }
+        try reject("duplicate private file") { _ = try fs.duplicate(secret, name: "exposed") }
+        try reject("duplicate link") { _ = try fs.duplicate(alias, name: "alias2") }
+        try reject("duplicate traversal") { _ = try fs.duplicate(exact, name: "../duplicate") }
+        let originalFolder = try fs.createDirectory("folder", in: workspace)
+        _ = try fs.createFile("data", in: originalFolder, text: "content")
+        let cloned = try fs.duplicate(originalFolder, name: "folder2")
+        try verify(try fs.read(cloned.appendingPathComponent("data")).text == "content")
+        print("Duplicate file and directory, private paths, aliases and collisions passed")
+        var clean = FileWorkingCopy(exactBaseline)
+        try expect(!clean.acceptEditorText(exactText))
+        try expect(!clean.dirty)
+        try clean.save(using: fs, at: exact)
+        try expect(try fs.read(exact) == exactBaseline)
+        let composed = exactText.precomposedStringWithCanonicalMapping
+        try expect(clean.acceptEditorText(composed), "An explicit normalization edit changes UTF-8 bytes")
+        try expect(clean.dirty)
+        try expect(try fs.read(exact) == exactBaseline, "Unsaved edits must leave source alone")
+        try expect(clean.acceptEditorText(exactText))
+        try expect(!clean.dirty, "Undoing to the original bytes must clear dirty state")
         let updated = try fs.save(exactText + "!", to: exact, expecting: exactBaseline)
         try verify(updated.bytes == Data((exactText + "!").utf8))
         try reject("NUL on save") { _ = try fs.save("bad\0text", to: exact, expecting: updated) }
@@ -178,6 +202,24 @@ struct LocalFileSystemTests {
         session.persist()
         let reopened = Workspace(fileSystem: fs, notes: [id], folders: [folder], defaults: defaults)
         try expect(reopened.state == sanitized && reopened.files.isEmpty)
+        defaults.set(true, forKey: "startFresh")
+        let fresh = Workspace(fileSystem: fs, notes: [], folders: [], defaults: defaults)
+        try expect(fresh.state == WorkspaceState())
+        defaults.removeObject(forKey: "startFresh")
+        let dataFile = cloned.appendingPathComponent("data")
+        fresh.state.tabs = [.file(dataFile)]
+        fresh.state.active = .file(dataFile)
+        fresh.files[dataFile] = FileWorkingCopy(try fs.read(dataFile))
+        fresh.files[dataFile]?.text = "draft"
+        try reject("unsaved child") { _ = try fresh.move(cloned, to: second, name: "renamed", using: fs) }
+        fresh.files[dataFile]?.text = "content"
+        let relocation = try fresh.move(cloned, to: second, name: "renamed", using: fs)
+        let newFile = second.appendingPathComponent("renamed/data")
+        try expect(relocation.path(dataFile) == newFile)
+        try expect(fresh.files[dataFile] == nil && fresh.files[newFile]?.text == "content")
+        try expect(fresh.state.tabs == [.file(newFile)] && fresh.state.active == .file(newFile))
+        try verify(try fs.read(newFile).text == "content")
+        print("Clean tab relocation, dirty move rejection and fresh launch passed")
         let lockDirectory = root.appendingPathComponent("lock-test", isDirectory: true)
         var lock: NotebookLock? = try NotebookLock(directory: lockDirectory)
         try expect(lock != nil)

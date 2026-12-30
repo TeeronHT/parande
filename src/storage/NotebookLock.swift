@@ -6,8 +6,8 @@ import Foundation
     import Glibc
 #endif
 
-/// One writer for the managed notebook. Keep the lock alive until process exit.
-/// This is an advisory process lock, not encryption or a security sandbox.
+// One writer for the managed notebook. Keep the lock alive until process exit.
+// This is an advisory process lock, not encryption or a security sandbox.
 final class NotebookLock {
     private let descriptor: Int32
     enum Failure: LocalizedError {

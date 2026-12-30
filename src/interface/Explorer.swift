@@ -427,8 +427,12 @@ extension MainWindow {
     // Internal drags carry a stable identifier, never a row index or path.
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
         guard !showingTrash, rows.indices.contains(row) else { return nil }
+        diskDrag = nil
         let payload: String
         switch rows[row] {
+        case .disk(let url, _) where !workspace.state.roots.contains(url):
+            payload = "disk:" + UUID().uuidString
+            diskDrag = (payload, url)
         case .folder(.folder(let id)) where id != store.defaultFolderID: payload = "folder:" + id.uuidString
         case .note(let id, .folder(_)): payload = "document:" + id.uuidString
         default: return nil
@@ -436,6 +440,16 @@ extension MainWindow {
         let item = NSPasteboardItem()
         item.setString(payload, forType: explorerDragType)
         return item
+    }
+
+    private func diskDrop(_ info: NSDraggingInfo, row: Int) -> (URL, URL)? {
+        guard !showingTrash, let drag = diskDrag, (info.draggingSource as? NSTableView) === table,
+              info.draggingPasteboard.string(forType: explorerDragType) == drag.token,
+              rows.indices.contains(row), case .disk(let folder, true) = rows[row],
+              rows.contains(where: { if case .disk(let url, _) = $0 { return url == drag.url }; return false }),
+              drag.url.deletingLastPathComponent().path != folder.path,
+              !LocalFileSystem.contains(drag.url, folder) else { return nil }
+        return (drag.url, folder)
     }
 
     func dropTarget(
@@ -471,6 +485,10 @@ extension MainWindow {
         _ tableView: NSTableView, validateDrop info: NSDraggingInfo,
         proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation
     ) -> NSDragOperation {
+        if diskDrop(info, row: row) != nil {
+            tableView.setDropRow(row, dropOperation: .on)
+            return .move
+        }
         // A row is a folder drop target, not an insertion/reordering target.
         if rows.indices.contains(row), case .folder(.folder(_)) = rows[row],
             dropTarget(info, row: row, operation: .on) != nil
@@ -485,6 +503,14 @@ extension MainWindow {
         _ tableView: NSTableView, acceptDrop info: NSDraggingInfo,
         row: Int, dropOperation operation: NSTableView.DropOperation
     ) -> Bool {
+        if let (url, folder) = diskDrop(info, row: row) {
+            diskDrag = nil
+            guard saveNotes(), canMutateDiskItem(url) else { return false }
+            do {
+                try moveInWorkspace(url, to: folder, name: url.lastPathComponent)
+                return true
+            } catch { show(error); return false }
+        }
         guard let target = dropTarget(info, row: row, operation: operation), saveNotes() else { return false }
         do {
             switch target.item {

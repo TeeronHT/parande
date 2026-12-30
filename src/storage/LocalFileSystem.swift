@@ -6,8 +6,8 @@ import Foundation
     import Glibc
 #endif
 
-/// A conservative UTF-8 editor, not a virtual filesystem. Paths are never shell input.
-struct LocalFileSystem {
+// A conservative UTF-8 editor, not a virtual filesystem. Paths are never shell input.
+struct LocalFileSystem: Sendable {
     static let maximumBytes = 8 * 1024 * 1024
     struct Entry: Equatable {
         let url: URL
@@ -42,7 +42,7 @@ struct LocalFileSystem {
         }
     }
     let protectedRoot: URL?
-    private let fm = FileManager.default
+    private var fm: FileManager { .default }
     init(protectedRoot: URL?) {
         guard let protectedRoot = protectedRoot else {
             self.protectedRoot = nil
@@ -282,6 +282,19 @@ struct LocalFileSystem {
         }
         return URL(fileURLWithPath: url.path, isDirectory: true)
     }
+    // FileManager's native copy refuses an existing destination. Keep the
+    // source intact even if the copy runs out of space or permissions.
+    func duplicate(_ source: URL, name: String) throws -> URL {
+        try validate(source, destructive: true)
+        let target = try child(name, in: source.deletingLastPathComponent())
+        guard !Self.contains(source, target) else { throw Failure.invalidPath }
+        var existing = stat()
+        guard lstat(target.path, &existing) != 0, errno == ENOENT else { throw Failure.exists }
+        let folder = try isDirectory(source)
+        try fm.copyItem(at: source, to: target)
+        return URL(fileURLWithPath: target.path, isDirectory: folder)
+    }
+
     func move(_ source: URL, to directory: URL, name: String) throws -> URL {
         try validate(source, destructive: true)
         let destination = try child(name, in: directory)

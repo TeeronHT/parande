@@ -14,6 +14,12 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     var editor: NoteTextView { currentSession.view }
     let drafts: DraftStore
     var recoveryFailures: Set<URL> = []
+    lazy var finder = SearchPanel(owner: self)
+    var history: [DocumentReference] = []
+    var forward: [DocumentReference] = []
+    var closedTabs: [DocumentReference] = []
+    var navigating = false
+    var searchExclusions = UserDefaults.standard.string(forKey: "searchExclusions") ?? WorkspaceSearch.defaultExclusions
     let search = NSSearchField()
     let trashButton = NSButton(title: "Trash", target: nil, action: nil)
     let footerRule = NSView()
@@ -38,17 +44,22 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         set { currentSession.noteDirty = newValue }
     }
     var autosaveTimer: Timer?
-    let sidebar = NSScrollView()
-    let writing = NSScrollView()
-    let gutter = LineNumberGutter()
-    let tabScroll = NSScrollView()
+    let sidebar = NSScrollView.workspaceScrollView()
+    let editorSurface = EditorSurface(frame: .zero)
+    var writing: NSScrollView { editorSurface.scroll }
+    var gutter: LineNumberGutter { editorSurface.gutter }
+    var editorScale = CodePreferences.zoom(UserDefaults.standard.object(forKey: "editorZoom") as? Double ?? 1)
+    let tabScroll = NSScrollView.workspaceScrollView()
     let tabDocument = NSView()
     let statusBar = NSView()
     let statusRule = NSView()
     let workspaceLabel = NSTextField(labelWithString: "Local workspace")
     let positionLabel = NSTextField(labelWithString: "")
     var lineIndex = EditorLineIndex()
+    let monitor = WorkspaceMonitor()
+    var diskDrag: (token: String, url: URL)?
     let fileSystem: LocalFileSystem
+    let workspaceDefaults: UserDefaults
     let workspace: Workspace
     var openTabs: [DocumentReference] {
         get { workspace.state.tabs }
@@ -71,7 +82,20 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     var monospaced = UserDefaults.standard.object(forKey: "noteMonospaced") as? Bool ?? false
     var currentKind: DocumentKind { currentSession.kind }
     var isTextFile: Bool { currentKind == .plainText }
-    let codeFontSize: CGFloat = 15
+    var codeFace = UserDefaults.standard.string(forKey: "codeFace") ?? "System Mono"
+    var codeFontSize: CGFloat = {
+        let points = UserDefaults.standard.integer(forKey: "codeFontSize")
+        return (10...24).contains(points) ? CGFloat(points) : CGFloat(CodePreferences.defaultFontSize)
+    }()
+    var codePreferences: CodePreferences = {
+        let defaults = UserDefaults.standard
+        let width = defaults.integer(forKey: "codeTabWidth")
+        return CodePreferences(tabWidth: [2, 4, 8].contains(width) ? width : 4,
+                               useSpaces: defaults.object(forKey: "codeUseSpaces") as? Bool ?? true,
+                               wrap: defaults.bool(forKey: "codeWordWrap"),
+                               autoPairs: !defaults.bool(forKey: "disablePairs"),
+                               highlight: !defaults.bool(forKey: "disableSyntax"))
+    }()
     let vertical = NSView()
     let status = NSTextField(labelWithString: "")
     let focusButton = NSButton(title: "−", target: nil, action: nil)
@@ -138,12 +162,15 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
     enum Format { case bold, italic, underline }
 
-    init(store: NoteStore, drafts: DraftStore) {
+    init(store: NoteStore, drafts: DraftStore, workspaceDefaults: UserDefaults = .standard) {
+        self.workspaceDefaults = workspaceDefaults
         self.store = store
         self.drafts = drafts
         let fs = LocalFileSystem(protectedRoot: store.fileURL.deletingLastPathComponent())
         fileSystem = fs
-        workspace = Workspace(fileSystem: fs, notes: Set(store.notes.map(\.id)), folders: Set(store.folders.map(\.id)))
+        workspace = Workspace(
+            fileSystem: fs, notes: Set(store.notes.map(\.id)), folders: Set(store.folders.map(\.id)),
+            defaults: workspaceDefaults)
         scope = .folder(store.defaultFolderID)
         expanded = [.folder(store.defaultFolderID)]
         window = NSWindow(
@@ -236,11 +263,35 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
+        case #selector(goBack(_:)): return history.count > 1
+        case #selector(goForward(_:)): return !forward.isEmpty
+        case #selector(reopenTab(_:)): return !closedTabs.isEmpty
+        case #selector(goToLine(_:)), #selector(findInDocument(_:)): return hasDocument
+        case #selector(replaceInDocument(_:)): return hasDocument && editor.isEditable
+        case #selector(copyPath(_:)): return activeFile != nil || menuItem.representedObject is URL
+        case #selector(revealActive(_:)): return activeFile != nil
         case #selector(saveDiskAs(_:)), #selector(reloadDiskFile(_:)):
             return activeFile != nil
         case #selector(toggleLineNumbers(_:)):
             menuItem.state = lineNumbers ? .on : .off
             return isTextFile && hasDocument
+        case #selector(toggleCodeWrap(_:)):
+            menuItem.state = codePreferences.wrap ? .on : .off
+            return isTextFile && hasDocument
+        case #selector(toggleCodeSpaces(_:)):
+            menuItem.state = codePreferences.useSpaces ? .on : .off
+            return isTextFile && hasDocument
+        case #selector(setCodeTabWidth(_:)):
+            menuItem.state = codePreferences.tabWidth == menuItem.tag ? .on : .off
+            return isTextFile && hasDocument
+        case #selector(toggleCodeComment(_:)):
+            return isTextFile && editor.isEditable && editor.codeLanguage.lineComment != nil
+        case #selector(zoomIn(_:)):
+            return editorScale < CodePreferences.maximumZoom - 0.001
+        case #selector(zoomOut(_:)):
+            return editorScale > CodePreferences.minimumZoom + 0.001
+        case #selector(resetZoom(_:)):
+            return abs(editorScale - 1) > 0.001
         case #selector(toggleMonospaced(_:)):
             menuItem.state = monospaced ? .on : .off
             return !isTextFile && selectedID != nil

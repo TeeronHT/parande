@@ -11,13 +11,19 @@ extension MainWindow {
             let height = ceil(font.ascender - font.descender + font.leading) + 3
             paragraph.minimumLineHeight = height
             paragraph.maximumLineHeight = height
-            paragraph.lineBreakMode = .byClipping
+            // The text container controls wrapping. Keep this view default fixed.
+            paragraph.lineBreakMode = .byCharWrapping
         }
         return paragraph
     }
 
     func baseFont(bold: Bool = false, size: CGFloat? = nil) -> NSFont {
-        if isTextFile { return .monospacedSystemFont(ofSize: codeFontSize, weight: .regular) }
+        if isTextFile {
+            if codeFace != "System Mono", let font = NSFont(name: codeFace, size: codeFontSize), font.isFixedPitch {
+                return font
+            }
+            return .monospacedSystemFont(ofSize: codeFontSize, weight: .regular)
+        }
         let points = size ?? fontSize
         if monospaced { return .monospacedSystemFont(ofSize: points, weight: bold ? .bold : .regular) }
         return bold ? .boldSystemFont(ofSize: points) : .systemFont(ofSize: points)
@@ -80,6 +86,7 @@ extension MainWindow {
     // Switch whole views, not just strings: native undo entries target their own text storage.
     @discardableResult
     func attachSession(_ ref: DocumentReference?, kind: DocumentKind) -> Bool {
+        visited(ref)
         currentSession.capture(in: writing)
         currentSession.view.delegate = nil
         let existing = ref.flatMap { sessions[$0] }
@@ -95,19 +102,20 @@ extension MainWindow {
         } else {
             editor.delegate = self
             next.restoreSelection()
-            writing.hasHorizontalScroller = isTextFile
+            writing.hasHorizontalScroller = isTextFile && !codePreferences.wrap
             updateEditorColors()
             if !isTextFile && next.monospaced != monospaced {
                 normalizeDisplayFonts(forceFamily: true)
                 next.monospaced = monospaced
             }
         }
+        if isTextFile { configureCodePresentation() }
         return existing == nil
     }
 
     func restoreViewport() {
-        if !isTextFile {
-            editor.setFrameSize(NSSize(width: writing.contentSize.width, height: editor.frame.height))
+        if !isTextFile || codePreferences.wrap {
+            editor.setFrameSize(NSSize(width: writing.contentView.bounds.width, height: editor.frame.height))
         }
         currentSession.restoreScroll(in: writing)
     }
@@ -163,7 +171,7 @@ extension MainWindow {
 
     // Configure a new view once, according to the persistent document kind.
     func configureEditor() {
-        editor.textContainerInset = isTextFile ? NSSize(width: 5, height: 7) : NSSize(width: 18, height: 16)
+        if !isTextFile { editor.textContainerInset = NSSize(width: 18, height: 16) }
         editor.isRichText = !isTextFile
         writing.hasHorizontalScroller = isTextFile
         editor.isHorizontallyResizable = isTextFile
@@ -186,7 +194,8 @@ extension MainWindow {
             editor.isEditable
         else { return }
         if let url = activeFile {
-            workspace.files[url]?.text = editor.string
+            // Presentation-only notifications must never create or remove a draft.
+            guard workspace.files[url]?.acceptEditorText(editor.string) == true else { return }
             checkpointDraft(url)
             updateDiskStatus()
             rebuildLineIndex()
@@ -279,8 +288,10 @@ extension MainWindow {
     }
 
     func rebuildLineIndex() {
+        if workspaceReady { finder.documentChanged() }
         lineIndex.reset(editor.string)
         gutter.index = lineIndex
+        if isTextFile { editor.refreshCodeHighlighting() }
         updatePosition()
     }
 
@@ -290,17 +301,30 @@ extension MainWindow {
             return
         }
         if !isTextFile {
-            positionLabel.stringValue = "Note" + (showingTrash ? "    Read only" : "")
+            positionLabel.toolTip = nil
+            positionLabel.stringValue = "Note    \(Int((editorScale * 100).rounded()))%"
+                + (showingTrash ? "    Read only" : "")
             return
         }
         let position = lineIndex.location(at: editor.selectedRange().location)
+        let ending = lineIndex.ending.isEmpty ? "" : " " + lineIndex.ending
         positionLabel.stringValue =
-            "Text    Ln \(position.line), Col \(position.column)    UTF-8" + (showingTrash ? "    Read only" : "")
+            "\(editor.codeLanguage.rawValue)    Ln \(position.line), Col \(position.column)    "
+            + "\(codePreferences.useSpaces ? "Spaces" : "Tabs"): \(codePreferences.width)    UTF-8\(ending)    "
+            + "\(Int((editorScale * 100).rounded()))%"
+        positionLabel.toolTip = editor.codeCache.isAvailable ? positionLabel.stringValue
+            : "Syntax highlighting disabled for large or dense files"
         gutter.needsDisplay = true
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
-        if notification.object as? NoteTextView === editor, !loadingNote { updatePosition() }
+        if notification.object as? NoteTextView === editor, !loadingNote {
+            if isTextFile {
+                editor.refreshBracketHighlights()
+                editor.needsDisplay = true
+            }
+            updatePosition()
+        }
     }
 
     @objc func editorScrolled(_ notification: Notification) { gutter.needsDisplay = true }

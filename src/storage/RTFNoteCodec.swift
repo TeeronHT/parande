@@ -1,7 +1,7 @@
 import AppKit
 
-/// Only plain text and the supported rich-text attributes are accepted into the editor.
-/// Never persist the dark UI's foreground colors in a portable document.
+// Only plain text and the supported rich-text attributes are accepted into the editor.
+// Never persist the dark UI's foreground colors in a portable document.
 @MainActor
 struct RTFNoteCodec: NoteCodec {
     func encode(text: String, styles: [TextStyleRun]) throws -> Data {
