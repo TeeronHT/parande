@@ -9,6 +9,15 @@ const signal = new AbortController().signal
 const mib = (n) => (n == null ? '—' : (n / 1048576).toFixed(1) + ' MiB')
 async function measure() {
     const snapshot = await collect(signal, session)
+    if (process.platform === 'darwin' && snapshot.source !== 'macOS native') {
+        throw Error(
+            'Native monitor unavailable (' +
+                (session.failure ?? 'no frame') +
+                '). Process source: ' +
+                snapshot.source +
+                '.',
+        )
+    }
     const usage = process.cpuUsage()
     const rss = process.memoryUsage.rss()
     const me = snapshot.rows.find((row) => row.pid === process.pid)
@@ -18,8 +27,6 @@ async function measure() {
 try {
     const first = await measure()
     console.log('Source', first.snapshot.source, '·', first.snapshot.os, first.snapshot.arch)
-    if (process.platform === 'darwin' && first.snapshot.source !== 'macOS native')
-        throw Error('macOS helper unavailable. Check the native build output. Basic ps counters remain enabled.')
     await wait(1000)
     const idle = await measure()
     const block = Buffer.alloc(32 * 1024 * 1024, 0x5a)

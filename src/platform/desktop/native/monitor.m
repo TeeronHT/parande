@@ -16,6 +16,8 @@
 #include <unistd.h>
 
 static const int limit = 4096;
+// A C comparison is an int. Use explicit JSON booleans for all protocol flags.
+static NSNumber *flag(BOOL value) { return value ? @YES : @NO; }
 static id missing(void) { return [NSNull null]; }
 
 static NSDictionary *processes(void) {
@@ -52,7 +54,7 @@ static NSDictionary *processes(void) {
             usage ? @(u.ri_resident_size) : (ok ? @(t.pti_resident_size) : missing()),
             usage ? @(u.ri_phys_footprint) : missing()]];
     }
-    return @{@"rows":rows, @"partial":@(partial)};
+    return @{@"rows":rows, @"partial":flag(partial)};
 }
 
 static NSDictionary *memory(void) {
@@ -114,7 +116,7 @@ static NSArray *network(void) {
         if (!if_indextoname(h->ifm_index, name)) continue;
         const struct if_data64 *d = &h->ifm_data;
         [out addObject:@[@(h->ifm_index), [NSString stringWithUTF8String:name] ?: @"if",
-            @((h->ifm_flags & IFF_LOOPBACK) != 0), @(d->ifi_ibytes), @(d->ifi_obytes),
+            flag((h->ifm_flags & IFF_LOOPBACK) != 0), @(d->ifi_ibytes), @(d->ifi_obytes),
             @(d->ifi_ipackets), @(d->ifi_opackets), @(d->ifi_ierrors + d->ifi_oerrors), @(d->ifi_iqdrops)]];
     }
     return out;
@@ -148,7 +150,7 @@ int main(void) {
         NSMutableArray *devices = [NSMutableArray array];
         for (id<MTLDevice> gpu in MTLCopyAllDevices()) {
             if (devices.count >= 16) break;
-            [devices addObject:@[gpu.name, @(gpu.hasUnifiedMemory)]];
+            [devices addObject:@[gpu.name, flag(gpu.hasUnifiedMemory)]];
         }
         mach_timebase_info_data_t timebase;
         mach_timebase_info(&timebase);

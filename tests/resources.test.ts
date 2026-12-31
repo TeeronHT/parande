@@ -5,6 +5,7 @@ import { macFrame } from '../src/platform/desktop/mac.js'
 import { disks, interfaces, memoryInfo } from '../src/platform/desktop/linux.js'
 import { collect } from '../src/platform/desktop/counters.js'
 import { existsSync } from 'node:fs'
+import { CounterSession } from '../src/platform/desktop/session.js'
 
 const frame = {
     v: 1,
@@ -66,6 +67,38 @@ test('Native frame keeps RSS and footprint independent, preserves microsecond id
     ])
         assert.throws(() => macFrame(JSON.stringify({ ...frame, ...input })))
 })
+test('macOS loopback flags accept legacy integer and native boolean encodings without dropping the snapshot', () => {
+    for (const [off, on] of [
+        [0, 1],
+        [false, true],
+    ]) {
+        const s = macFrame(
+            JSON.stringify({
+                ...frame,
+                network: [
+                    [1, 'en0', off, 0, 0, 0, 0, 0, 0],
+                    [2, 'lo0', on, 3, 2, 1, 1, 0, 0],
+                ],
+            }),
+        )
+        assert.equal(s.source, 'macOS native')
+        assert.deepEqual(
+            s.devices?.map((d) => d.kind),
+            ['Interface', 'Loopback', 'Disk'],
+        )
+        assert.equal(s.rows[0].footprint, 311)
+        assert.equal(s.memory?.wired, 123)
+    }
+})
+test('macOS rejects non-flags with a fixed private diagnostic', () => {
+    for (const flag of ['0', 'private name', null, 2, -1, {}, []]) {
+        assert.throws(
+            () => macFrame(JSON.stringify({ ...frame, network: [[1, 'private name', flag, 0, 0, 0, 0, 0, 0]] })),
+            { message: 'Invalid macOS frame (network)' },
+        )
+    }
+    assert.throws(() => macFrame('private invalid JSON'), { message: 'Invalid macOS frame (JSON)' })
+})
 test('Cadence, weighted CPU, process scan midpoint, counter resets and device replacement', () => {
     const a = snapshot(1000),
         b = snapshot(6000)
@@ -115,9 +148,17 @@ test('Linux units, disk partitions, loopback, missing PSI and swap pages', () =>
 test(
     'Native integration on macOS with compiled helper',
     { skip: process.platform !== 'darwin' || !existsSync('build/src/platform/desktop/monitor') },
-    async () => {
-        const s = await collect(new AbortController().signal)
-        assert.equal(s.source, 'macOS native')
+    async (t) => {
+        const session = new CounterSession()
+        t.after(() => session.stop())
+        const signal = new AbortController().signal
+        const first = await collect(signal, session)
+        assert.equal(first.source, 'macOS native', session.failure)
+        const pid = session.pid
+        assert.ok(pid)
+        const s = await collect(signal, session)
+        assert.equal(s.source, 'macOS native', session.failure)
+        assert.equal(session.pid, pid)
         const me = s.rows.find((r) => r.pid === process.pid)
         assert.ok(me?.footprint && me.threads && me.resident)
         assert.ok(s.memory?.wired)

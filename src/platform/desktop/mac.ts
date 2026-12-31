@@ -3,6 +3,20 @@ import type { IO } from '../../observability/resources.js'
 import { value } from '../../observability/resources.js'
 import type { Reading } from '../../core/machine.js'
 
+// Do not propagate JSON parser errors. They can include private frame contents.
+type Section = 'JSON' | 'header' | 'processes' | 'network' | 'disks' | 'memory' | 'volumes' | 'GPU'
+export class MacFrameError extends Error {
+    constructor(section: Section) {
+        super('Invalid macOS frame (' + section + ')')
+    }
+}
+
+// M6.3 boxed the C loopback comparison as an integer.
+function loopback(flag: unknown): boolean {
+    check(typeof flag === 'boolean' || flag === 0 || flag === 1)
+    return flag === true || flag === 1
+}
+
 function check(ok: unknown): asserts ok {
     if (!ok) throw Error('Invalid monitor frame')
 }
@@ -45,74 +59,77 @@ export function macFrame(json: string): Pick<
 > & {
     source: 'macOS native'
 } {
-    check(json.length <= 2097152)
-    const f = JSON.parse(json)
-    check(f?.v === 1 && typeof f.process?.partial === 'boolean')
-    const seen = new Set<number>()
-    const rows: Counter[] = list(f.process.rows, 4096, 8).map(
-        ([id, start, name, parent, threads, cpu, resident, footprint]) => {
-            const pid = integer(id)
-            check(pid > 0 && !seen.has(pid))
-            seen.add(pid)
-            return {
-                pid,
-                start: String(integer(start)),
-                started: integer(start) / 1000,
-                name: label(name),
-                owner: null,
-                parent: integer(parent),
-                threads: optional(threads),
-                ms: optional(cpu),
-                resident: optional(resident),
-                footprint: optional(footprint),
-            }
-        },
-    )
-    check(rows.length)
-    const m = f.memory
-    const devices: IO[] = []
-    for (const [id, name, lo, rx, tx, reads, writes, errors, drops] of list(f.network, 64, 9)) {
-        const key = label(name)
-        check(typeof lo === 'boolean')
-        devices.push({
-            name: key,
-            identity: 'net/' + integer(id),
-            kind: lo
-                ? 'Loopback'
-                : /^(utun|bridge|gif|stf|vlan|vmenet|feth|ipsec)/.test(key)
-                  ? 'Virtual'
-                  : 'Interface',
-            read: number(rx),
-            write: number(tx),
-            reads: number(reads),
-            writes: number(writes),
-            errors: number(errors),
-            drops: number(drops),
-        })
-    }
-    for (const [i, [key, r, w, reads, writes, rt, wt]] of list(f.disks, 32, 7).entries()) {
-        check(typeof key === 'string' && /^\d{1,20}$/.test(key))
-        devices.push({
-            name: 'Drive ' + (i + 1),
-            identity: 'disk/' + key,
-            kind: 'Disk',
-            read: number(r),
-            write: number(w),
-            reads: optional(reads),
-            writes: optional(writes),
-            readMs: ms(rt),
-            writeMs: ms(wt),
-            errors: null,
-            drops: null,
-        })
-    }
-    return {
-        source: 'macOS native',
-        ioAt: number(f.ioAt),
-        processAt: number(f.processAt),
-        rows,
-        coverage: f.process.partial ? 'partial' : 'complete',
-        memory: {
+    let section: Section = 'JSON'
+    try {
+        check(json.length <= 2097152)
+        const f = JSON.parse(json)
+        section = 'header'
+        check(f?.v === 1 && typeof f.process?.partial === 'boolean')
+        const ioAt = number(f.ioAt),
+            processAt = number(f.processAt)
+        section = 'processes'
+        const seen = new Set<number>()
+        const rows: Counter[] = list(f.process.rows, 4096, 8).map(
+            ([id, start, name, parent, threads, cpu, resident, footprint]) => {
+                const pid = integer(id)
+                check(pid > 0 && !seen.has(pid))
+                seen.add(pid)
+                return {
+                    pid,
+                    start: String(integer(start)),
+                    started: integer(start) / 1000,
+                    name: label(name),
+                    owner: null,
+                    parent: integer(parent),
+                    threads: optional(threads),
+                    ms: optional(cpu),
+                    resident: optional(resident),
+                    footprint: optional(footprint),
+                }
+            },
+        )
+        check(rows.length)
+        const m = f.memory
+        section = 'network'
+        const devices: IO[] = []
+        for (const [id, name, lo, rx, tx, reads, writes, errors, drops] of list(f.network, 64, 9)) {
+            const key = label(name)
+            const local = loopback(lo)
+            devices.push({
+                name: key,
+                identity: 'net/' + integer(id),
+                kind: local
+                    ? 'Loopback'
+                    : /^(utun|bridge|gif|stf|vlan|vmenet|feth|ipsec)/.test(key)
+                      ? 'Virtual'
+                      : 'Interface',
+                read: number(rx),
+                write: number(tx),
+                reads: number(reads),
+                writes: number(writes),
+                errors: number(errors),
+                drops: number(drops),
+            })
+        }
+        section = 'disks'
+        for (const [i, [key, r, w, reads, writes, rt, wt]] of list(f.disks, 32, 7).entries()) {
+            check(typeof key === 'string' && /^\d{1,20}$/.test(key))
+            devices.push({
+                name: 'Drive ' + (i + 1),
+                identity: 'disk/' + key,
+                kind: 'Disk',
+                read: number(r),
+                write: number(w),
+                reads: optional(reads),
+                writes: optional(writes),
+                readMs: ms(rt),
+                writeMs: ms(wt),
+                errors: null,
+                drops: null,
+            })
+        }
+        section = 'memory'
+        const memory: NonNullable<Snapshot['memory']> = {
             pressure:
                 m.pressure === 1 ? 'Normal' : m.pressure === 2 ? 'Warning' : m.pressure === 4 ? 'Critical' : null,
             cache: optional(m.cache),
@@ -122,15 +139,29 @@ export function macFrame(json: string): Pick<
             swapUsed: optional(m.swapUsed),
             swapIn: optional(m.swapIn),
             swapOut: optional(m.swapOut),
-        },
-        devices,
-        volumes: list(f.volumes, 32, 3).map(([name, total, available]) => {
+        }
+        section = 'volumes'
+        const volumes = list(f.volumes, 32, 3).map(([name, total, available]) => {
             check(typeof name === 'string' && /^disk[0-9s]+$/.test(name))
             return { name, total: number(total), available: number(available) }
-        }),
-        accelerators: list(f.gpu, 16, 2).map(([name, unified]) => {
+        })
+        section = 'GPU'
+        const accelerators = list(f.gpu, 16, 2).map(([name, unified]) => {
             check(typeof unified === 'boolean')
             return { name: label(name), unified, busy: null, used: null, total: null }
-        }),
+        })
+        return {
+            source: 'macOS native',
+            ioAt,
+            processAt,
+            rows,
+            coverage: f.process.partial ? 'partial' : 'complete',
+            memory,
+            devices,
+            volumes,
+            accelerators,
+        }
+    } catch {
+        throw new MacFrameError(section)
     }
 }

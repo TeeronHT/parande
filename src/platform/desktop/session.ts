@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { macFrame } from './mac.js'
+import { macFrame, MacFrameError } from './mac.js'
 import { windowsCommand, windowsFrame } from './windows.js'
 
 // A single outstanding request. A failed or malformed response retires the
@@ -9,6 +9,14 @@ export class CounterSession {
     private child?: ReturnType<typeof spawn>
     private pending?: { resolve: (s: string) => void; reject: () => void }
     private failed = false
+    private reason?: string
+    get failure() {
+        return this.reason
+    }
+    private fail(reason: string) {
+        this.reason ??= reason
+        this.stop()
+    }
     get pid() {
         return this.child?.pid
     }
@@ -30,30 +38,33 @@ export class CounterSession {
         }))
         let size = 0,
             chunks: Buffer[] = []
-        const fail = () => {
-            if (this.child === child) this.stop()
+        const fail = (reason: string) => {
+            if (this.child === child) this.fail(reason)
         }
-        child.on('error', fail).on('close', fail)
-        child.stdin.on('error', fail)
-        child.stdout.on('error', fail).on('data', (data: Buffer) => {
-            if (this.child !== child) return
-            size += data.length
-            if (!this.pending || size > 2097153) return fail()
-            chunks.push(data)
-            const end = data.indexOf(10)
-            if (end < 0) return
-            if (end !== data.length - 1) return fail()
-            this.pending.resolve(Buffer.concat(chunks).toString('utf8'))
-            this.pending = undefined
-            size = 0
-            chunks = []
-        })
+        child.on('error', () => fail('helper launch failed')).on('close', () => fail('helper exited'))
+        child.stdin.on('error', () => fail('helper input failed'))
+        child.stdout
+            .on('error', () => fail('helper output failed'))
+            .on('data', (data: Buffer) => {
+                if (this.child !== child) return
+                size += data.length
+                if (!this.pending) return fail('unexpected helper output')
+                if (size > 2097153) return fail('helper frame exceeds 2 MiB')
+                chunks.push(data)
+                const end = data.indexOf(10)
+                if (end < 0) return
+                if (end !== data.length - 1) return fail('invalid helper framing')
+                this.pending.resolve(Buffer.concat(chunks).toString('utf8'))
+                this.pending = undefined
+                size = 0
+                chunks = []
+            })
     }
     async read(signal: AbortSignal) {
         signal.throwIfAborted()
         if (this.failed || this.pending) throw Error('Monitor unavailable')
         const stop = () => this.stop()
-        const timeout = setTimeout(stop, process.platform === 'win32' ? 3500 : 900)
+        const timeout = setTimeout(() => this.fail('helper timed out'), process.platform === 'win32' ? 3500 : 900)
         signal.addEventListener('abort', stop, { once: true })
         try {
             if (!this.child) this.start()
@@ -65,8 +76,9 @@ export class CounterSession {
                 }),
             )
         } catch (e) {
-            this.stop()
-            throw e
+            if (signal.aborted) signal.throwIfAborted()
+            this.fail(e instanceof MacFrameError ? e.message : 'helper read failed')
+            throw Error(this.reason)
         } finally {
             clearTimeout(timeout)
             signal.removeEventListener('abort', stop)
