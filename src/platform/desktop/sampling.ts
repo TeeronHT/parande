@@ -1,38 +1,47 @@
 import { randomUUID } from 'node:crypto'
 import { project, type Snapshot } from '../../observability/metrics.js'
-import type { MachineEvent } from '../../core/machine.js'
+import { isPeriod, type Period, type MachineEvent } from '../../core/machine.js'
 import { collect } from './counters.js'
+import { MacSession } from './mac.js'
 
-// One sampler per window. The renderer can only opt in or out. Cancellation
-// invalidates outstanding reads, including late completions after resubscribe.
 export class Sampling {
     private timer?: NodeJS.Timeout
     private request?: AbortController
     private previous?: Snapshot
+    private period?: Period
+    private session?: MacSession
+    private dropped = 0
     private next = 0
     private id = randomUUID()
     constructor(
         private send: (s: MachineEvent) => void,
-        private read = collect,
+        private read: typeof collect = collect,
     ) {}
-    subscribe(enabled: unknown) {
-        if (typeof enabled !== 'boolean') return
-        if (!enabled) {
-            this.stop()
-            return
-        }
-        if (this.timer) return
-        this.timer = setInterval(() => this.tick(), 1000)
+    subscribe(period: unknown) {
+        if (period === false) return this.stop()
+        if (!isPeriod(period) || period === this.period) return
+        this.stop()
+        this.period = period
+        this.session = new MacSession()
+        this.timer = setInterval(() => this.tick(), period)
         void this.tick()
     }
     private async tick() {
-        if (this.request || performance.now() < this.next) return
+        const period = this.period
+        if (!period) return
+        if (this.request) {
+            this.dropped++
+            return
+        }
+        if (performance.now() < this.next) return
         const request = (this.request = new AbortController())
-        this.next = performance.now() + 900
+        this.next = performance.now() + 800
+        const skipped = this.dropped
+        this.dropped = 0
         try {
-            const snapshot = await this.read(request.signal)
+            const snapshot = await this.read(request.signal, this.session)
             if (request.signal.aborted) return
-            this.send(project(this.id, snapshot, this.previous))
+            this.send(project(this.id, snapshot, this.previous, period, skipped))
             this.previous = snapshot
         } catch {
             if (!request.signal.aborted) {
@@ -47,6 +56,10 @@ export class Sampling {
         if (this.timer) clearInterval(this.timer)
         this.timer = undefined
         this.request?.abort()
+        this.session?.stop()
+        this.session = undefined
+        this.period = undefined
         this.previous = undefined
+        this.dropped = 0
     }
 }

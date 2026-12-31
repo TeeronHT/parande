@@ -87,9 +87,13 @@ Right-click **Notes** and choose **Export notebook…** to save a JSON copy with
 
 Click the monitor icon on the left to inspect **This Mac** or **This machine**. It opens beside your files. The terminal can stay open below it. Use ⌘F or Ctrl F to filter by process name or PID, then use the arrow keys to inspect a process. Click a column header to sort. Pause freezes the current view. Switching tabs stops sampling. Closing Machines clears the live history.
 
-CPU at the top covers all logical CPUs. In the table, 100% means one logical CPU, so a multithreaded process can exceed 100%. The first reading needs two samples. Host memory is total physical memory minus free memory, including cache. Process memory is resident size. Shared pages can appear in more than one process. Values can differ from Activity Monitor. A dash indicates an unavailable reading.
+Use the sidebar for CPU, Memory, Storage, Network, Accelerators, Processes and Events. The time buttons select 15 seconds, one minute or five minutes. The refresh menu sets the interval to one, two or five seconds. Click **Pause** and drag the slider to follow the same sample across views. Return to the latest sample for the full process list.
 
-The live desktop view covers processes visible to your OS account. Process names can reveal private activity. The monitor keeps at most five minutes in memory and has no export, remote access or process controls. The browser has no live Machines view. macOS uses the system process listing, Linux uses procfs and Windows process rows are pending.
+Host CPU covers all logical CPUs. In the process table 100% means one logical CPU. RAM minus free can include cache. RSS measures resident memory including shared pages. Footprint measures memory charged to the process by macOS. Select a row, open Memory and choose **Selected process** to compare the two. **Metrics** explains the readings. A dash indicates a missing counter or a rate waiting for a second sample.
+
+Processes are visible within OS permissions. Names can reveal private activity. The monitor keeps a rolling five minutes in memory and has no export, remote access or process controls. Close the tab to clear it. The browser has no live machine access.
+
+On macOS the build tries to compile a small read-only helper with Apple’s clang and system frameworks. If it fails, the app uses basic OS counters and the system process listing. Run `npm run validate:metrics` for a short CPU and RSS check with a 32 MiB allocation in the test process. It prints only its own measurements. For platform coverage and the longer Mac check, see the [M6 through M8 plan](docs/parande-m6-m8.md).
 
 For a quick check on a Mac, open a disposable file, type an edit, and run `yes > /dev/null` in Parande’s terminal. Select Machines, filter for `yes` and check the CPU column. Click the terminal and press Control-C to stop the job. Return to the file and undo the edit.
 

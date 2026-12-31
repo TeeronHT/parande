@@ -758,8 +758,28 @@ function renderTree() {
     tree.replaceChildren()
     if (mode === 'machines') {
         const n = row(machine.title, machineID, 'machine', 0, false)
-        n.classList.toggle('active', machine.active)
-        n.onclick = () => showMachine()
+        n.classList.toggle('active', machine.active && machine.resource === 'Overview')
+        n.onclick = () => {
+            machine.openResource('Overview')
+            showMachine()
+        }
+        for (const resource of machine.sections) {
+            const item = row(resource, machineID + '/' + resource, 'group', 1)
+            item.classList.remove('group')
+            item.classList.add('resourceLink')
+            item.classList.toggle('active', machine.active && machine.resource === resource)
+            item.dataset.resource = resource
+            item.onclick = () => {
+                machine.openResource(resource)
+                showMachine()
+            }
+            item.onkeydown = (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    item.click()
+                }
+            }
+        }
         tree.append(el('div', 'muted', 'Local · Read only'))
         return
     }

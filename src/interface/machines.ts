@@ -2,12 +2,9 @@ import { $, el, input, icon } from './dom.js'
 import { History } from '../observability/metrics.js'
 import type { MachineSample, ProcessRow } from '../core/machine.js'
 
-function bytes(value: number | null) {
-    if (value == null) return '—'
-    const i = Math.max(0, Math.min(4, Math.floor(Math.log2(value || 1) / 10)))
-    return (value / 1024 ** i).toFixed(i < 2 ? 0 : 1) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][i]
-}
-const pct = (n: number | null) => (n == null ? '—' : n.toFixed(1) + '%')
+import { Timeline } from '../observability/timeline.js'
+import { isPeriod, type Period } from '../core/machine.js'
+import { bytes, pct, clock, inspect, charts, ancestry, sections, type Section } from './resources.js'
 const ns = 'http://www.w3.org/2000/svg'
 
 function plot(id: string, field: 'cpu' | 'memory', small = false) {
@@ -26,15 +23,17 @@ function plot(id: string, field: 'cpu' | 'memory', small = false) {
     root.append(svg)
     const labels = el('div', 'timeAxis')
     if (!small) root.append(labels)
-    let priorSpan = 0
-    return (history: History, now: number, max = 100, span = 300000) => {
-        if (!small && span !== priorSpan) {
+    let priorSpan = 0,
+        wasFrozen = false
+    return (history: History, now: number, max = 100, span = 300000, frozen = false) => {
+        if (!small && (span !== priorSpan || wasFrozen !== frozen)) {
             priorSpan = span
+            wasFrozen = frozen
             const unit = span === 300000 ? 'm' : 's'
             const step = span === 300000 ? 1 : span / 5000
             labels.replaceChildren(
                 ...[5, 4, 3, 2, 1, 0].map((n) =>
-                    el('span', '', n ? n * step + unit + (n === 5 ? ' ago' : '') : 'Now'),
+                    el('span', '', n ? n * step + unit + (n === 5 ? ' ago' : '') : frozen ? 'End' : 'Now'),
                 ),
             )
         }
@@ -55,7 +54,7 @@ function plot(id: string, field: 'cpu' | 'memory', small = false) {
                 finish()
                 continue
             }
-            if (p.gap || p.time - last > 2500) finish()
+            if (p.gap) finish()
             x = +(396 - (age / span) * 392).toFixed(2)
             y = +(97 - 94 * Math.min(1, n / Math.max(1, max))).toFixed(2)
             if (!last) start = x
@@ -81,22 +80,21 @@ export function machineView() {
         body = $('processRows')
     const title = navigator.platform.startsWith('Mac') ? 'This Mac' : 'This machine'
     $('hostTitle').textContent = title
-    const host = new History(),
-        task = new History()
+    const task = new History()
     const drawCPU = plot('cpuPlot', 'cpu'),
         drawMem = plot('memPlot', 'memory')
     const drawTaskCPU = plot('taskCPU', 'cpu', true),
         drawTaskMem = plot('taskMemory', 'memory', true)
-    let span = 15000,
-        gap = true
+    let span = 15000
+    let period: Period = 1000
     let opened = false,
         paused = false,
-        subscribed = false,
+        subscribed: Period | false = false,
         broken = false,
         ageTimer = 0
     let sample: MachineSample | undefined, chosen: ProcessRow | undefined
     let visible: ProcessRow[] = []
-    let order: 'cpu' | 'resident' | 'pid' | 'name' = 'cpu',
+    let order: 'cpu' | 'resident' | 'footprint' | 'pid' | 'name' = 'cpu',
         ascending = false
     const headers = Array.from(page.querySelectorAll<HTMLButtonElement>('[data-order]'))
     function status() {
@@ -107,7 +105,7 @@ export function machineView() {
               ? 'Unavailable'
               : !sample
                 ? 'Starting'
-                : elapsed > 3
+                : elapsed >= (period * 2) / 1000 + 1
                   ? 'Stale'
                   : 'Live'
         $('liveState').textContent = state
@@ -118,10 +116,9 @@ export function machineView() {
         $('pauseSampling').textContent = paused ? 'Resume' : 'Pause'
     }
     function subscribe() {
-        const next = opened && !page.hidden && !paused && !document.hidden
+        const next = opened && !page.hidden && !paused && !document.hidden ? period : false
         if (next !== subscribed) {
             subscribed = next
-            gap = true
             api?.observeMachine(next)
         }
         clearInterval(ageTimer)
@@ -131,28 +128,31 @@ export function machineView() {
     document.addEventListener('visibilitychange', subscribe)
     $('pauseSampling').onclick = () => {
         paused = !paused
+        cursorTime = undefined
         subscribe()
+        paint()
     }
-    function details(record = false) {
+    function details() {
         $('processDetails').hidden = !chosen
         if (!sample || !chosen) return
         const current = sample.processes.find((p) => p.key === chosen!.key)
         if (current) chosen = current
         const valid = current && !broken
+        const exited = timeline.events.some((e) => e.label === 'Observed exit' && e.key === chosen?.key)
         $('chosenName').textContent = chosen.name
         $('chosenState').textContent =
-            'PID ' +
-            chosen.pid +
-            ' · ' +
-            (valid ? 'Selected' : broken || sample.coverage !== 'complete' ? 'Unavailable' : 'Exited')
+            'PID ' + chosen.pid + ' · ' + (valid ? 'Selected' : exited ? 'Exited' : 'Unavailable')
         $('chosenCPU').textContent = 'CPU  ' + pct(valid ? chosen.cpu : null)
         $('chosenMemory').textContent = 'RSS  ' + bytes(valid ? chosen.resident : null)
-        if (record)
+        const extra = $('chosenExtra')
+        extra.textContent = extra.title = valid ? ancestry(chosen, sample.processes) : 'No current readings'
+        task.clear()
+        for (const f of timeline.frames)
             task.add({
-                time: sample.time,
-                gap,
-                cpu: valid ? chosen.cpu : null,
-                memory: valid ? chosen.resident : null,
+                time: f.time,
+                gap: f.gap,
+                cpu: f.selected?.cpu ?? null,
+                memory: f.selected?.resident ?? null,
             })
         drawTaskCPU(task, sample.time, Math.max(100, ...task.points.map((p) => p.cpu ?? 0)), span)
         drawTaskMem(task, sample.time, Math.max(1, ...task.points.map((p) => p.memory ?? 0)), span)
@@ -161,7 +161,8 @@ export function machineView() {
         const changed = chosen?.key !== row?.key
         if (changed) task.clear()
         chosen = row
-        details(changed)
+        timeline.select(row)
+        details()
         body.querySelector('.selected')?.classList.remove('selected')
         const active = row && body.children[visible.indexOf(row)]
         active?.classList.add('selected')
@@ -190,11 +191,7 @@ export function machineView() {
                 h.dataset.order === order ? (ascending ? 'ascending' : 'descending') : 'none',
             )
         $('rowCount').textContent = String(visible.length)
-        $('coverage').textContent = broken
-            ? 'Last sample'
-            : sample?.coverage === 'partial'
-              ? 'Partial list'
-              : 'Resident memory'
+        list.classList.toggle('hasFootprint', sample?.source === 'macOS native')
         $('noProcesses').hidden = !!visible.length
         $('noProcesses').textContent =
             broken || sample?.coverage === 'unavailable'
@@ -208,11 +205,17 @@ export function machineView() {
             let tr = body.children[i] as HTMLTableRowElement
             if (!tr) {
                 tr = el('tr')
-                for (let k = 0; k < 4; k++) tr.append(el('td'))
+                for (let k = 0; k < 5; k++) tr.append(el('td'))
                 body.append(tr)
             }
             tr.classList.toggle('selected', row.key === chosen?.key)
-            const cells = [row.name, String(row.pid), row.cpu?.toFixed(1) ?? '—', bytes(row.resident)]
+            const cells = [
+                row.name,
+                String(row.pid),
+                row.cpu?.toFixed(1) ?? '—',
+                bytes(row.resident),
+                bytes(row.footprint),
+            ]
             cells.forEach((v, j) => {
                 if (tr.cells[j].textContent !== v) tr.cells[j].textContent = v
             })
@@ -271,31 +274,157 @@ export function machineView() {
             list.scrollTop = 0
             drawRows()
         }
+    const timeline = new Timeline()
+    let section: Section = 'Overview'
+    let cursorTime: number | undefined
+    const cursor = input('cursor')
+    const refresh = $<HTMLSelectElement>('samplingPeriod')
+    const ranges = Array.from(page.querySelectorAll<HTMLButtonElement>('[data-span]'))
+    function paint() {
+        const frames = timeline.frames
+        const last = frames.at(-1)
+        const position = cursorTime == null ? frames.length - 1 : frames.findIndex((f) => f.time === cursorTime)
+        const frame = frames[position] ?? last
+        const historical = frame !== last
+        const table = (section === 'Overview' || section === 'Processes') && !historical
+        $('resourceTitle').textContent = section
+        $('processTools').hidden = list.hidden = !table
+        $('resourceDetail').hidden = table
+        $('scrub').hidden = !paused || frames.length < 2
+        $('processDetails').hidden = !chosen || !table
+        for (const b of ranges) b.setAttribute('aria-pressed', String(Number(b.dataset.span) === span))
+        if (!frame || !last) {
+            $('plots').hidden = true
+            if (!table)
+                $('resourceDetail').textContent = broken ? 'Collection failed' : 'Waiting for the first sample…'
+            return
+        }
+        cursor.max = String(frames.length - 1)
+        cursor.value = String(position)
+        $('cursorTime').textContent = clock(frame.time)
+        cursor.setAttribute('aria-valuetext', clock(frame.time))
+        const [a, b] = charts(section, frame)
+        const history = new History()
+        for (const f of frames) {
+            if (f.time > frame.time || frame.time - f.time > span) continue
+            history.add({ time: f.time, gap: f.gap, cpu: a.get(f), memory: b.get(f) })
+        }
+        const maxA = a.max || Math.max(1, ...history.points.map((p) => p.cpu ?? 0))
+        const maxB = b.max || Math.max(1, ...history.points.map((p) => p.memory ?? 0))
+        for (const [i, series, max] of [
+            [0, a, maxA],
+            [1, b, maxB],
+        ] as const) {
+            const heading = $(i ? 'metricB' : 'metricA')
+            heading.textContent = series.title
+            heading.closest('section')!.title =
+                series.title + ' · ' + span / 1000 + ' s · scale to ' + series.format(max)
+            $(i ? 'memValue' : 'cpuValue').textContent = series.format(series.get(frame))
+        }
+        drawCPU(history, frame.time, maxA, span, paused || broken)
+        drawMem(history, frame.time, maxB, span, paused || broken)
+        $('plots').hidden =
+            section === 'Processes' ||
+            (section === 'Accelerators' && !frame.accelerators.some((d) => d.busy != null || d.used != null))
+        if (!table) {
+            if (historical && (section === 'Overview' || section === 'Processes')) {
+                const p = frame.selected
+                $('resourceDetail').replaceChildren(
+                    el(
+                        'p',
+                        'readingNote',
+                        p
+                            ? p.name +
+                                  ' · PID ' +
+                                  p.pid +
+                                  ' · CPU ' +
+                                  pct(p.cpu) +
+                                  ' · RSS ' +
+                                  bytes(p.resident) +
+                                  ' · Footprint ' +
+                                  bytes(p.footprint)
+                            : 'No process was tracked at this time.',
+                    ),
+                    el(
+                        'p',
+                        'readingNote',
+                        'Only the selected process has history. Move to the last sample to see the full list.',
+                    ),
+                )
+            } else inspect(section, frame, timeline.events, span, broken && !historical)
+        }
+        const source = frame.source === 'ps' ? 'ps · 1 s start precision' : frame.source
+        $('metricSource').textContent = table
+            ? 'Process CPU · 100% per logical CPU'
+            : source + ' · ' + clock(frame.time)
+        $('coverage').textContent = broken
+            ? 'Last good sample'
+            : table
+              ? (frame.coverage === 'partial' ? 'Partial list · ' : '') + source
+              : 'Collected in ' + Math.round(frame.duration) + ' ms'
+        $('sourceInfo').textContent =
+            'Host · OS CPU and RAM counters. Process source · ' +
+            source +
+            '. Refresh ' +
+            frame.period / 1000 +
+            ' s. Last collection ' +
+            Math.round(frame.duration) +
+            ' ms. Process interval ' +
+            (frame.processWindow == null ? 'unavailable' : Math.round(frame.processWindow) + ' ms') +
+            '.'
+        if (table) {
+            drawRows()
+            details()
+        }
+    }
+    refresh.onchange = () => {
+        const n = Number(refresh.value)
+        if (!isPeriod(n)) return
+        period = n
+        subscribe()
+    }
+    for (const b of ranges)
+        b.onclick = () => {
+            span = Number(b.dataset.span)
+            paint()
+        }
+    cursor.oninput = () => {
+        cursorTime = timeline.frames[Number(cursor.value)]?.time
+        paint()
+    }
+    $('device').onchange = paint
+    $('definitions').onclick = () => $<HTMLDialogElement>('metricHelp').showModal()
+    function openResource(next: Section) {
+        section = next
+        page.classList.toggle('process-view', next === 'Processes')
+        $('resourceDetail').scrollTop = 0
+        paint()
+    }
     api?.onMachine((data) => {
-        if (!subscribed) return
+        if (!subscribed || (data && data.period !== period)) return
         broken = !data
         if (data) {
             sample = data
+            timeline.push(data)
             $('hostSpecs').textContent = [
                 data.os,
                 data.arch,
                 data.cores ? data.cores + ' logical CPUs' : 'CPU count unavailable',
             ].join('  ·  ')
-            $('cpuValue').textContent = pct(data.cpu)
-            $('memValue').textContent = bytes(data.used) + ' / ' + bytes(data.total)
-            host.add({ time: data.time, gap, cpu: data.cpu, memory: data.used })
-            const duration = data.time - host.points[0].time
-            span = duration < 15000 ? 15000 : duration < 60000 ? 60000 : 300000
-            drawCPU(host, data.time, 100, span)
-            drawMem(host, data.time, data.total, span)
-        } else if (!sample) $('hostSpecs').textContent = 'System information unavailable'
+        } else {
+            timeline.fail(Date.now())
+            if (!sample) $('hostSpecs').textContent = 'System information unavailable'
+        }
         status()
-        drawRows()
-        details(!!data)
-        gap = !data
+        paint()
     })
     return {
         title,
+        sections,
+        openResource,
+        get resource() {
+            return section
+        },
         get active() {
             return !page.hidden
         },
@@ -306,10 +435,18 @@ export function machineView() {
             opened = true
             page.hidden = false
             subscribe()
-            query.focus({ preventScroll: true })
+            paint()
+            if (!$('processTools').hidden) query.focus({ preventScroll: true })
+            else $('resourceDetail').focus({ preventScroll: true })
         },
         hide: leave,
         filter() {
+            if ($('processTools').hidden) {
+                const target = document.querySelector<HTMLElement>('[data-resource="Processes"]')
+                cursorTime = undefined
+                if (target) target.click()
+                else openResource('Processes')
+            }
             query.focus()
             query.select()
         },
@@ -321,7 +458,21 @@ export function machineView() {
             sample = undefined
             chosen = undefined
             visible = []
-            host.clear()
+            timeline.clear()
+            section = 'Overview'
+            page.classList.remove('process-view')
+            cursorTime = undefined
+            $('device').replaceChildren()
+            delete $('device').dataset.options
+            $('device').hidden = true
+            $('resourceDetail').replaceChildren()
+            $('metricSource').textContent = 'Process CPU · 100% per logical CPU'
+            $('chosenExtra').textContent = $('chosenExtra').title = ''
+            $('cursorTime').textContent = $('sourceInfo').textContent = $('coverage').textContent = ''
+            $('plots').hidden = false
+            $('metricA').textContent = 'CPU'
+            $('metricB').textContent = 'RAM − free'
+            paint()
             task.clear()
             body.replaceChildren()
             query.value = ''
@@ -331,8 +482,8 @@ export function machineView() {
                 $(id).textContent = ''
             $('hostSpecs').textContent = 'Reading system information…'
             $('cpuValue').textContent = $('memValue').textContent = '—'
-            drawCPU(host, 0)
-            drawMem(host, 0)
+            drawCPU(task, 0)
+            drawMem(task, 0)
             drawTaskCPU(task, 0)
             drawTaskMem(task, 0)
             drawRows()

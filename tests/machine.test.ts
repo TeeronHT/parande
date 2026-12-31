@@ -76,7 +76,16 @@ test('Mac ps C-locale fixtures, Linux parentheses and inaccessible counters', ()
         4096,
         10,
     )
-    assert.deepEqual(row, { pid: 21, start: '277177', name: 'a) b', ms: 400, resident: 655360, owner: 10 })
+    assert.deepEqual(row, {
+        pid: 21,
+        start: '277177',
+        name: 'a) b',
+        ms: 400,
+        resident: 655360,
+        owner: 10,
+        parent: 2,
+        threads: 1,
+    })
 })
 test('History is bounded by count and elapsed time, and resets on clock reversal', () => {
     const h = new History()
@@ -103,8 +112,8 @@ test('Subscription validates input, coalesces requests and discards an aborted r
     t.after(() => sampler.stop())
     for (const arg of ['true', 1, null, { command: 'ps' }, ['/']]) sampler.subscribe(arg)
     assert.equal(reads, 0)
-    sampler.subscribe(true)
-    sampler.subscribe(true)
+    sampler.subscribe(1000)
+    sampler.subscribe(1000)
     sampler.stop()
     await wait(40)
     assert.ok(aborted)
@@ -130,7 +139,7 @@ test('A failed read emits a fixed unavailable state without error details', asyn
         },
     )
     t.after(() => sampler.stop())
-    sampler.subscribe(true)
+    sampler.subscribe(1000)
     await wait(20)
     assert.deepEqual(samples, [null])
 })
@@ -147,7 +156,7 @@ test('Slow collection stays single-flight and a stopped subscription releases it
         },
     )
     t.after(() => sampler.stop())
-    sampler.subscribe(true)
+    sampler.subscribe(1000)
     await wait(1300)
     assert.equal(reads, 1)
     assert.equal(sent, 1)

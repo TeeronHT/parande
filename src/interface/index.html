@@ -42,10 +42,10 @@
         <main>
             <nav>
                 <button id="explore" class="on" data-icon="files" title="Explorer"></button>
+                <button id="search" data-icon="search" title="Search workspace"></button>
                 <button id="notes" data-icon="note" title="Notes"></button>
                 <button id="machines" data-icon="machine" title="Machines" hidden></button>
                 <button id="term" data-icon="term" title="Terminal"></button>
-                <button id="search" data-icon="search" title="Search workspace"></button>
                 <div class="fill"></div>
                 <button id="trash" data-icon="trash" title="Trash"></button>
             </nav>
@@ -110,19 +110,50 @@
                             <div class="machine-state">
                                 <span id="liveState" role="status">Starting</span> <span id="sampleTime"></span>
                             </div>
+                            <select id="samplingPeriod" aria-label="Refresh interval" title="Refresh interval">
+                                <option value="1000">1 s</option>
+                                <option value="2000">2 s</option>
+                                <option value="5000">5 s</option>
+                            </select>
                             <button id="pauseSampling">Pause</button>
                         </div>
-                        <div class="plots">
+                        <div id="timeTools">
+                            <strong id="resourceTitle">Overview</strong>
+                            <select id="device" aria-label="Device to chart" hidden></select>
+                            <span class="fill"></span>
+                            <div id="timeRanges" role="group" aria-label="Chart window">
+                                <button data-span="15000" aria-pressed="true">15s</button
+                                ><button data-span="60000">1m</button><button data-span="300000">5m</button>
+                            </div>
+                            <button id="definitions">Metrics</button>
+                        </div>
+                        <div id="scrub" hidden>
+                            <span>Inspect</span
+                            ><input
+                                type="range"
+                                id="cursor"
+                                aria-label="Inspect sample"
+                                min="0"
+                                value="0"
+                                max="0"
+                            /><output id="cursorTime"></output>
+                        </div>
+                        <div class="plots" id="plots">
                             <section title="Busy time across all logical CPUs">
-                                <div class="plot-heading"><strong>CPU</strong><span id="cpuValue">—</span></div>
+                                <div class="plot-heading">
+                                    <strong id="metricA">CPU</strong><span id="cpuValue">—</span>
+                                </div>
                                 <div id="cpuPlot"></div>
                             </section>
                             <section title="Physical memory minus free memory. Includes cache.">
-                                <div class="plot-heading"><strong>Memory</strong><span id="memValue">—</span></div>
+                                <div class="plot-heading">
+                                    <strong id="metricB">RAM − free</strong><span id="memValue">—</span>
+                                </div>
                                 <div id="memPlot"></div>
                             </section>
                         </div>
-                        <div class="process-tools">
+                        <div id="resourceDetail" tabindex="0" hidden></div>
+                        <div id="processTools" class="process-tools">
                             <strong>Processes</strong><span id="rowCount"></span><span class="fill"></span>
                             <input
                                 type="search"
@@ -144,6 +175,7 @@
                                 <div id="taskMemory"></div>
                             </div>
                             <button id="clearProcess" data-icon="close" title="Clear selection"></button>
+                            <div id="chosenExtra"></div>
                         </div>
                         <div
                             id="processList"
@@ -162,7 +194,20 @@
                                             </button>
                                         </th>
                                         <th>
-                                            <button data-order="resident" title="Resident memory">Memory</button>
+                                            <button
+                                                data-order="resident"
+                                                title="Resident memory including shared pages"
+                                            >
+                                                RSS
+                                            </button>
+                                        </th>
+                                        <th>
+                                            <button
+                                                data-order="footprint"
+                                                title="Physical footprint charged by macOS"
+                                            >
+                                                Footprint
+                                            </button>
                                         </th>
                                     </tr>
                                 </thead>
@@ -171,9 +216,39 @@
                             <div class="muted" id="noProcesses">Reading processes…</div>
                         </div>
                         <div id="machineLegend">
-                            Process CPU · 100% per logical CPU<span class="fill"></span><span id="coverage"></span>
+                            <span id="metricSource">Process CPU · 100% per logical CPU</span
+                            ><span class="fill"></span><span id="coverage"></span>
                         </div>
                     </section>
+                    <dialog id="metricHelp">
+                        <h2>Reading the monitor</h2>
+                        <p id="sourceInfo"></p>
+                        <p>
+                            <b>CPU</b> shows busy time across logical CPUs. User includes nice time. System
+                            includes IRQ time. In the process list 100% means one busy logical CPU. CPU time is
+                            cumulative.
+                        </p>
+                        <p>
+                            <b>RAM − free</b> uses OS total and free physical bytes. It can include reclaimable
+                            cache. <b>RSS</b> counts resident pages, including shared pages. <b>Footprint</b> is
+                            the separate macOS charge. Don’t add these values together. 1 MiB = 1,048,576 bytes.
+                        </p>
+                        <p>
+                            <b>Memory pressure</b> uses the macOS pressure level where available. Linux PSI shows
+                            the percentage of time at least one task stalled on memory over 10 seconds. Swap
+                            traffic uses page counters.
+                        </p>
+                        <p>
+                            <b>Device rates</b> use differences over elapsed time. Disk latency averages completed
+                            operations. Virtual interfaces can repeat physical traffic. No totals combine devices.
+                            The second chart in each pair uses its own scale.
+                        </p>
+                        <p>
+                            <b>—</b> means warming up, unavailable or interrupted. Short processes can fall between
+                            polls. Only the selected process has history. Pause to inspect a sample across views.
+                        </p>
+                        <form method="dialog"><button>Done</button></form>
+                    </dialog>
                     <div id="find" hidden>
                         <div>
                             <button id="expand" data-icon="right" title="Show Replace"></button

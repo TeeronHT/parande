@@ -1190,3 +1190,226 @@ dialog button {
         height: 21px;
     }
 }
+
+/* Local resource views share the overview's dividers and time scale. */
+.row.resourceLink {
+    height: 27px;
+    color: var(--dim);
+    padding-left: 32px !important;
+}
+.row.resourceLink.active,
+.row.resourceLink:hover {
+    color: var(--fg);
+}
+#timeTools,
+#scrub {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 36px;
+    border-bottom: 1px solid var(--rule);
+    padding: 0 20px;
+}
+#samplingPeriod,
+#timeTools select {
+    border: 1px solid var(--rule);
+    height: 26px;
+    padding-inline: 5px;
+    max-width: 32%;
+}
+#timeTools button {
+    font-size: 12px;
+    color: var(--dim);
+    padding: 4px 8px;
+}
+#timeTools button[aria-pressed='true'] {
+    color: var(--accent);
+    background: var(--active);
+    border-radius: 3px;
+}
+#timeTools button:hover {
+    color: var(--fg);
+}
+#timeRanges {
+    display: flex;
+}
+#scrub {
+    color: var(--dim);
+    font-size: 12px;
+}
+#cursor {
+    flex: 1;
+    accent-color: var(--accent);
+    padding: 0;
+    cursor: pointer;
+}
+#cursorTime {
+    font: 12px var(--mono);
+}
+#processList:not(.hasFootprint) :is(th, td):nth-child(5) {
+    display: none;
+}
+#processList.hasFootprint table {
+    min-width: 490px;
+}
+#processList.hasFootprint :is(th, td) {
+    width: 20%;
+}
+#processList.hasFootprint :is(th, td):nth-child(1) {
+    width: 31%;
+}
+#processList.hasFootprint :is(th, td):nth-child(2) {
+    width: 13%;
+}
+#processList.hasFootprint :is(th, td):nth-child(3) {
+    width: 16%;
+}
+#processDetails {
+    row-gap: 6px;
+}
+#chosenExtra {
+    grid-column: 1/-1;
+    white-space: nowrap;
+    color: var(--dim);
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: block !important;
+}
+#resourceDetail {
+    flex: 1;
+    overflow: auto;
+    min-height: 108px;
+    padding: 0 20px 15px;
+    outline-offset: -2px;
+}
+#resourceDetail h3 {
+    font-size: 12px;
+    font-weight: 550;
+    margin: 16px 0 10px;
+}
+#resourceDetail table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: right;
+    font: 12px var(--mono);
+}
+#resourceDetail :is(th, td) {
+    height: 29px;
+    padding: 0 8px;
+    white-space: nowrap;
+    border-bottom: 1px solid var(--rule);
+}
+#resourceDetail th {
+    color: var(--dim);
+    font: 500 11.5px system-ui;
+    background: var(--chrome);
+}
+#resourceDetail :is(th, td):first-child {
+    text-align: left;
+    font-family: system-ui;
+}
+#resourceDetail tr:hover {
+    background: var(--hover);
+}
+.readingNote {
+    color: var(--dim);
+    font-size: 12px;
+    line-height: 1.55;
+    margin: 14px 0;
+}
+#metricHelp {
+    width: min(480px, 85vw);
+    max-height: 80vh;
+    line-height: 1.5;
+    overflow: auto;
+}
+#metricHelp h2 {
+    font-size: 16px;
+    margin-top: 0;
+}
+#metricHelp p {
+    color: var(--dim);
+}
+#metricHelp b {
+    color: var(--fg);
+}
+#metricHelp form {
+    text-align: right;
+}
+@container (max-width:620px) {
+    #timeTools,
+    #scrub,
+    #resourceDetail {
+        padding-inline: 10px;
+    }
+    #timeTools {
+        gap: 4px;
+        flex-wrap: wrap;
+    }
+    #timeTools button {
+        padding: 4px;
+    }
+    .machine-head {
+        gap: 6px;
+    }
+    #hostSpecs {
+        font-size: 10px;
+    }
+    #processList:not(.hasFootprint) :is(th, td):nth-child(4) {
+        width: 28%;
+    }
+    #resourceDetail :is(th, td) {
+        padding: 0 5px;
+        font-size: 11px;
+    }
+}
+@container (max-height: 470px) {
+    #timeTools,
+    #scrub {
+        min-height: 30px;
+    }
+}
+@container (max-width:620px) {
+    .machine-head {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto auto auto;
+        gap: 8px;
+    }
+    .machine-head .fill {
+        display: none;
+    }
+    #hostSpecs {
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        overflow: hidden;
+    }
+    #pauseSampling {
+        min-width: 56px;
+        padding: 0 6px;
+    }
+    #samplingPeriod {
+        max-width: none;
+    }
+    #sampleTime {
+        font-size: 10px;
+    }
+}
+@container (max-width:370px) {
+    #sampleTime {
+        display: none;
+    }
+    .machine-head {
+        gap: 4px;
+    }
+}
+#machinePage.process-view #chosenExtra {
+    white-space: normal;
+    max-height: 56px;
+    overflow: auto;
+    line-height: 1.5;
+}
+#machinePage.process-view #processDetails {
+    row-gap: 9px;
+}

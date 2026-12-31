@@ -129,7 +129,36 @@ app.on('browser-window-created', (_, window) => {
             }
             await click('#pauseSampling')
             await wait('document.querySelector("#liveState").textContent==="Paused"')
+            await wait('!document.querySelector("#scrub").hidden')
+            await run(
+                'const cursor=document.getElementById("cursor");cursor.value=0;cursor.dispatchEvent(new Event("input"))',
+            )
+            const stamp = await run('document.querySelector("#cursorTime").textContent')
+            await click('[data-span="60000"]')
+            for (const resource of [
+                'CPU',
+                'Memory',
+                'Storage',
+                'Network',
+                'Accelerators',
+                'Events',
+                'Processes',
+            ]) {
+                await click('[data-resource="' + resource + '"]')
+                assert.equal(await run('document.querySelector("#resourceTitle").textContent'), resource)
+                assert.equal(await run('document.querySelector("#cursorTime").textContent'), stamp)
+                assert.ok(await run('document.querySelector("#resourceDetail").innerText.length>0'))
+                assert.ok(await run('document.querySelector("#processList").hidden'))
+            }
+            await click('#definitions')
+            await wait('document.getElementById("metricHelp").open')
+            await click('#metricHelp button')
+            await run(
+                'const cadence=document.getElementById("samplingPeriod");cadence.value=2000;cadence.dispatchEvent(new Event("change"))',
+            )
             await click('#pauseSampling')
+            await wait('!document.getElementById("processList").hidden')
+            await wait('document.getElementById("sourceInfo").textContent.includes("Refresh 2 s")')
             await click('#tabs .tab[title$="hello.ts"]')
             assert.equal(await run('area.value.startsWith("draft // ")'), true)
             await run('document.execCommand("undo")')

@@ -2,7 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { Bridge } from '../../core/types.js'
 const api: Bridge = {
     observeMachine: (enabled) => {
-        if (typeof enabled === 'boolean') ipcRenderer.send('machine:observe', enabled)
+        if (enabled === false || enabled === 1000 || enabled === 2000 || enabled === 5000)
+            ipcRenderer.send('machine:observe', enabled)
     },
     onMachine: (fn) => {
         ipcRenderer.on('machine:sample', (_, sample) => fn(sample))

@@ -1,7 +1,12 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { cpus, totalmem, freemem, release } from 'node:os'
-import { readdir, readFile } from 'node:fs/promises'
+import { MacSession } from './mac.js'
+import { linuxResources } from './linux.js'
+import type { Resources } from '../../observability/resources.js'
+import type { MachineSample } from '../../core/machine.js'
+import { parse } from 'node:path'
+import { readdir, readFile, statfs } from 'node:fs/promises'
 import type { Counter, Snapshot } from '../../observability/metrics.js'
 const execute = promisify(execFile)
 const limit = 4096
@@ -42,6 +47,7 @@ export function macTable(output: string): Table {
         rows.push({
             pid: +m[1],
             owner: m[2] === '-' ? null : +m[2],
+            started: Date.parse(m[3] + ' UTC'),
             start: m[3].replace(/\s+/g, ' '),
             name: label(m[6]),
             ms: clock ? 1000 * (Number(clock[1] ?? 0) * 3600 + Number(clock[2]) * 60 + Number(clock[3])) : null,
@@ -67,10 +73,19 @@ export function linuxRow(line: string, ticks: number, page: number, owner: numbe
         !/^\d+$/.test(fields[19])
     )
         throw Error('Invalid process counters')
-    return { pid, start: fields[19], name: label(line.slice(start + 1, end)), ms, resident, owner }
+    return {
+        pid,
+        start: fields[19],
+        name: label(line.slice(start + 1, end)),
+        ms,
+        resident,
+        owner,
+        parent: Number(fields[1]),
+        threads: Number(fields[17]),
+    }
 }
 let units: Promise<number[]> | undefined
-async function linuxTable(signal: AbortSignal): Promise<Table> {
+function unitValues() {
     units ??= Promise.all(
         ['CLK_TCK', 'PAGESIZE'].map(async (name) => {
             const { stdout } = await execute('/usr/bin/getconf', [name], { timeout: 750, env: { LC_ALL: 'C' } })
@@ -82,7 +97,12 @@ async function linuxTable(signal: AbortSignal): Promise<Table> {
         units = undefined
         throw e
     })
-    const [ticks, page] = await units
+    return units
+}
+async function linuxTable(signal: AbortSignal): Promise<Table> {
+    const [ticks, page] = await unitValues()
+    const boot = /^btime (\d+)/m.exec(await readFile('/proc/stat', 'utf8').catch(() => ''))
+
     const ids = (await readdir('/proc')).filter((id) => /^\d+$/.test(id))
     const rows: Counter[] = []
     let partial = ids.length > limit
@@ -94,7 +114,9 @@ async function linuxTable(signal: AbortSignal): Promise<Table> {
                     const path = '/proc/' + id + '/stat'
                     const data = await readFile(path, 'utf8')
                     // Personal view only. No account identity is needed here.
-                    rows.push(linuxRow(data, ticks, page, null))
+                    const row = linuxRow(data, ticks, page, null)
+                    if (boot) row.started = 1000 * (Number(boot[1]) + Number(row.start) / ticks)
+                    rows.push(row)
                 } catch (e) {
                     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') partial = true
                 }
@@ -121,26 +143,75 @@ async function table(signal: AbortSignal): Promise<Table> {
     }
     return unavailable
 }
-export async function collect(signal: AbortSignal): Promise<Snapshot> {
-    const threads = cpus()
-    let busy = 0,
-        idle = 0
-    for (const { times: t } of threads) {
-        busy += t.user + t.nice + t.sys + t.irq
-        idle += t.idle
+async function capacity() {
+    const root = process.platform === 'win32' ? parse(process.execPath).root : '/'
+    const s = await statfs(root)
+    return [{ name: 'System volume', total: s.blocks * s.bsize, available: s.bavail * s.bsize }]
+}
+async function local(
+    signal: AbortSignal,
+    mac: MacSession,
+): Promise<Table & Resources & { processAt?: number; source: MachineSample['source'] }> {
+    if (process.platform === 'darwin') {
+        try {
+            return await mac.read(signal)
+        } catch {
+            signal.throwIfAborted()
+        }
     }
-    const platform =
-        process.platform === 'darwin' ? 'macOS · Darwin' : process.platform === 'win32' ? 'Windows' : 'Linux'
-    const host = {
-        time: Date.now(),
-        monotonic: performance.now(),
-        os: platform + ' ' + release(),
-        arch: process.arch,
-        cores: threads.length,
-        busy,
-        ticks: busy + idle,
-        total: totalmem(),
-        free: freemem(),
+    const [processes, volumes, extra] = await Promise.all([
+        table(signal),
+        capacity().catch(() => []),
+        process.platform === 'linux'
+            ? linuxResources((await unitValues().catch(() => [0, 0]))[1])
+            : Promise.resolve({}),
+    ])
+    return {
+        ...processes,
+        volumes,
+        ...extra,
+        source:
+            processes.coverage === 'unavailable' ? 'Unavailable' : process.platform === 'linux' ? 'procfs' : 'ps',
     }
-    return { ...host, ...(await table(signal)) }
+}
+export async function collect(signal: AbortSignal, session?: MacSession): Promise<Snapshot> {
+    const mac = session ?? new MacSession()
+    try {
+        signal.throwIfAborted()
+        const monotonic = performance.now(),
+            time = Date.now()
+        const times = cpus().map(({ times: t }) => ({
+            user: t.user + t.nice,
+            system: t.sys + t.irq,
+            idle: t.idle,
+        }))
+        const busy = times.reduce((n, t) => n + t.user + t.system, 0)
+        const platform =
+            process.platform === 'darwin' ? 'macOS · Darwin' : process.platform === 'win32' ? 'Windows' : 'Linux'
+        const host = {
+            time,
+            monotonic,
+            os: platform + ' ' + release(),
+            arch: process.arch,
+            cores: times.length,
+            times,
+            busy,
+            ticks: busy + times.reduce((n, t) => n + t.idle, 0),
+            total: totalmem(),
+            free: freemem(),
+        }
+        const start = performance.now()
+        const data = await local(signal, mac)
+        signal.throwIfAborted()
+        const end = performance.now()
+        return {
+            ...host,
+            ...data,
+            processAt: data.processAt ?? (start + end) / 2,
+            ioAt: data.ioAt ?? (start + end) / 2,
+            duration: end - monotonic,
+        }
+    } finally {
+        if (!session) mac.stop()
+    }
 }

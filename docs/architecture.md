@@ -37,11 +37,13 @@ The host pauses a PTY with 256 Ki UTF-16 units of unacknowledged output and resu
 
 ## Local machine metrics
 
-The existing file watcher and the Machines sampler have independent lifetimes. The renderer may request one boolean subscription. The host verifies the sending frame and accepts no target, executable, arguments, paths or sampling interval. A hidden or closed window, a paused or inactive tab and renderer teardown stop sampling. The same renderer still has the existing file and shell bridge. This is a personal desktop monitor.
+The file watcher and Machines sampler have independent lifetimes. The renderer can stop sampling or choose 1, 2 or 5 seconds. The host validates the sending frame and period. No caller supplies an executable, path, device or host. Hide, minimize, pause, tab changes and renderer teardown cancel the request, stop the helper and discard the baseline. Only one read can run at a time.
 
-The host reads system counters and a bounded list of up to 4,096 process records. macOS invokes the fixed system ps executable without a shell, requesting short names and counters. Linux reads numeric procfs entries in batches. The host projects a fixed set of display fields before sending them to the UI. Process identity uses a session ID, PID and start time. macOS start times from ps have one-second precision. A skipped, failed or late read must not manufacture a zero CPU reading.
+Node supplies host CPU and RAM. On macOS a local Objective-C helper takes one fixed request byte over a pipe and returns one bounded, versioned JSON frame. It reads process counters, VM, block drivers, mounted local disk capacity, interface counters and Metal device information. No shell, network endpoint, credentials or elevation are involved. A failed helper retires for the subscription. A fixed ps invocation can still return short names, resident bytes and CPU time with second-resolution start identity. Linux reads procfs and optional sysfs counters. Windows currently has host CPU, RAM and system volume capacity.
 
-The shared calculation code keeps a maximum of 300 points for the machine and 300 for a single selected process. The UI expands its time scale as samples arrive and leaves gaps after interruptions. There is no telemetry database, remote collection or web API. The account-filtering fixture only tests a projection. A remote service will need to establish identity and permissions independently before collecting or publishing shared data.
+The host projects display fields for up to 4,096 processes. Keys include session, provider, PID and start identity. Each rate uses elapsed monotonic time or CPU tick differences. A reset, missing baseline, changed process source or gap invalidates the affected rate. A process event needs two consecutive complete tables. A disappearing process during a failed or partial scan has unknown status.
+
+The renderer retains at most 300 frames and 256 observations spanning five minutes, plus the latest process list. It keeps one selected process series. Close clears the history. The personal desktop still has file and shell capabilities. A shared-account test exercises a separate restricted projection on fixtures only. There is no recording database, telemetry service, remote sharing or web endpoint.
 
 ## Tests
 

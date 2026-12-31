@@ -1,7 +1,7 @@
 {
   "name": "parande",
   "productName": "Parande",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "private": true,
   "type": "module",
   "main": "build/src/platform/desktop/main.js",
@@ -13,6 +13,7 @@
     "start": "npm run build && electron .",
     "web": "npm run build && node scripts/web.mjs",
     "test": "npm run build && node --test build/tests/*.test.js",
+    "validate:metrics": "npm run build && node scripts/validate-metrics.mjs",
     "test:ui": "npm run build && electron tests/smoke.cjs"
   },
   "dependencies": {

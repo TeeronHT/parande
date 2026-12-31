@@ -1,6 +1,11 @@
-import type { MachineSample, ProcessRow } from '../core/machine.js'
+import type { MachineSample, ProcessRow, Period } from '../core/machine.js'
 
+import { resourceView, value, type Resources } from './resources.js'
 export type Counter = {
+    footprint?: number | null
+    started?: number | null
+    threads?: number | null
+    parent?: number | null
     pid: number
     start: string
     name: string
@@ -8,7 +13,10 @@ export type Counter = {
     ms: number | null
     resident: number | null
 }
-export type Snapshot = {
+export type Snapshot = Resources & {
+    processAt?: number
+    source?: MachineSample['source']
+    duration?: number
     time: number
     monotonic: number
     os: string
@@ -34,34 +42,71 @@ function ratio(current: number, prior: number, elapsed: number) {
     return elapsed > 0 && delta >= 0 && Number.isFinite(delta) ? (100 * delta) / elapsed : null
 }
 
-export function project(id: string, now: Snapshot, last?: Snapshot): MachineSample {
+export function project(
+    id: string,
+    now: Snapshot,
+    last?: Snapshot,
+    period: Period = 1000,
+    dropped = 0,
+): MachineSample {
     const elapsed = last ? now.monotonic - last.monotonic : 0
-    const contiguous =
+    const valid = (ms: number) => ms > 0 && ms < period * 1.65
+    const prior =
         last &&
-        elapsed > 0 &&
-        elapsed < 2600 &&
+        valid(elapsed) &&
         Math.abs(now.time - last.time - elapsed) < 1000 &&
-        last.cores === now.cores
-    const usage = contiguous ? ratio(now.busy, last.busy, now.ticks - last.ticks) : null
-    const key = (r: Counter) => id + '/' + r.pid + '/' + r.start
-    const previous = new Map(contiguous ? last.rows.map((r) => [key(r), r.ms]) : [])
+        last.cores === now.cores &&
+        !dropped
+            ? last
+            : undefined
+    const usage =
+        prior && now.ticks - now.busy >= prior.ticks - prior.busy
+            ? ratio(now.busy, prior.busy, now.ticks - prior.ticks)
+            : null
+    const midpoint = (s: Snapshot) => s.processAt ?? s.monotonic
+    const scan = prior && now.source === prior.source ? midpoint(now) - midpoint(prior) : 0
+    const previous = new Map(prior && valid(scan) ? prior.rows.map((r) => [r.pid, r]) : [])
+    const visible = new Set(now.rows.map((r) => r.pid))
     const processes: ProcessRow[] = now.rows.map((r) => {
-        const k = key(r)
-        const ms = previous.get(k)
-        const cpu = r.ms != null && ms != null ? ratio(r.ms, ms, elapsed) : null
-        return { key: k, pid: r.pid, name: r.name, cpu, resident: r.resident }
+        const old = previous.get(r.pid)
+        const cpu = r.ms != null && old?.ms != null && old.start === r.start ? ratio(r.ms, old.ms, scan) : null
+        return {
+            key: [id, now.source, r.pid, r.start].join('/'),
+            pid: r.pid,
+            name: r.name,
+            cpu,
+            resident: value(r.resident),
+            footprint: value(r.footprint),
+            threads: value(r.threads),
+            cpuMs: value(r.ms),
+            started: value(r.started),
+            parent: r.parent != null && r.parent !== r.pid && visible.has(r.parent) ? r.parent : null,
+        }
     })
+    const free = value(now.free) != null && now.free <= now.total ? now.free : null
+    const io = (s: Snapshot) => s.ioAt ?? s.monotonic
+    const ioElapsed = prior ? io(now) - io(prior) : 0
+    const resources = resourceView(now, prior, valid(ioElapsed) ? ioElapsed : 0)
     return {
+        ...resources,
         id,
         time: now.time,
         os: now.os,
         arch: now.arch,
         cores: now.cores,
-        cpu: usage !== null && usage <= 100 ? usage : null,
+        cpu: now.times?.length ? resources.shares.busy : usage !== null && usage <= 100 ? usage : null,
         total: now.total,
-        used: Math.max(0, now.total - now.free),
+        free,
+        used: free == null ? null : now.total - free,
         processes,
         coverage: now.coverage,
+        source: now.source ?? 'Unavailable',
+        period,
+        gap: !prior,
+        dropped,
+        duration: now.duration ?? 0,
+        processWindow: valid(scan) ? scan : null,
+        elapsed: prior ? elapsed : null,
     }
 }
 

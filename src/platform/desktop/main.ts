@@ -1,3 +1,4 @@
+import { isPeriod, type Period } from '../../core/machine.js'
 import { Sampling } from './sampling.js'
 import {
     app,
@@ -86,14 +87,14 @@ else
         const sampling = new Sampling((sample) => {
             if (!wc.isDestroyed()) wc.send('machine:sample', sample)
         })
-        let observing = false
-        const updateSampling = () => sampling.subscribe(observing && win.isVisible() && !win.isMinimized())
+        let observing: Period | false = false
+        const updateSampling = () => sampling.subscribe(win.isVisible() && !win.isMinimized() ? observing : false)
         const endSampling = () => {
             observing = false
             sampling.stop()
         }
         ipcMain.on('machine:observe', (event, ...args) => {
-            if (!trusted(event) || args.length !== 1 || typeof args[0] !== 'boolean') return
+            if (!trusted(event) || args.length !== 1 || (args[0] !== false && !isPeriod(args[0]))) return
             observing = args[0]
             updateSampling()
         })
