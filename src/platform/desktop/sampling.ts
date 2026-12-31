@@ -2,34 +2,35 @@ import { randomUUID } from 'node:crypto'
 import { project, type Snapshot } from '../../observability/metrics.js'
 import { isPeriod, type Period, type MachineEvent } from '../../core/machine.js'
 import { collect } from './counters.js'
-import { MacSession } from './mac.js'
+import { CounterSession } from './session.js'
 
 export class Sampling {
     private timer?: NodeJS.Timeout
     private request?: AbortController
     private previous?: Snapshot
     private period?: Period
-    private session?: MacSession
+    private session?: CounterSession
     private dropped = 0
     private next = 0
     private id = randomUUID()
     constructor(
         private send: (s: MachineEvent) => void,
         private read: typeof collect = collect,
+        private ready = () => true,
     ) {}
     subscribe(period: unknown) {
         if (period === false) return this.stop()
         if (!isPeriod(period) || period === this.period) return
         this.stop()
         this.period = period
-        this.session = new MacSession()
+        this.session = new CounterSession()
         this.timer = setInterval(() => this.tick(), period)
         void this.tick()
     }
     private async tick() {
         const period = this.period
         if (!period) return
-        if (this.request) {
+        if (this.request || !this.ready()) {
             this.dropped++
             return
         }

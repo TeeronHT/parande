@@ -97,6 +97,8 @@ On macOS the build tries to compile a small read-only helper with Apple’s clan
 
 For a quick check on a Mac, open a disposable file, type an edit, and run `yes > /dev/null` in Parande’s terminal. Select Machines, filter for `yes` and check the CPU column. Click the terminal and press Control-C to stop the job. Return to the file and undo the edit.
 
+Run `npm run test:overhead` for a short desktop check with a temporary profile. It tests the monitor while live, paused, under load and closed. The [validation record](docs/validation.md) describes the readings and remaining platform checks.
+
 ## Local data
 
 Desktop notes and recovery copies use IndexedDB in the Parande Desktop profile. On macOS the profile is under ~/Library/Application Support/Parande Desktop. A recent.json file stores up to 24 recently opened paths. A small workspace.json records authorized paths on a normal quit when restoration is enabled. Recovered files open separately. Review them and save to a new name.

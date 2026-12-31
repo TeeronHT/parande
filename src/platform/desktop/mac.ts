@@ -1,11 +1,8 @@
-import { spawn } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
 import type { Counter, Snapshot } from '../../observability/metrics.js'
 import type { IO } from '../../observability/resources.js'
 import { value } from '../../observability/resources.js'
 import type { Reading } from '../../core/machine.js'
 
-const executable = fileURLToPath(new URL('./monitor', import.meta.url))
 function check(ok: unknown): asserts ok {
     if (!ok) throw Error('Invalid monitor frame')
 }
@@ -135,68 +132,5 @@ export function macFrame(json: string): Pick<
             check(typeof unified === 'boolean')
             return { name: label(name), unified, busy: null, used: null, total: null }
         }),
-    }
-}
-
-// A single outstanding request. A failed or malformed response retires the
-// helper for this subscription. No stderr, inherited credentials or shell.
-export class MacSession {
-    private child?: ReturnType<typeof spawn>
-    private pending?: { resolve: (s: string) => void; reject: () => void }
-    private failed = false
-    private start() {
-        const child = (this.child = spawn(executable, [], {
-            stdio: ['pipe', 'pipe', 'ignore'],
-            env: { LC_ALL: 'C' },
-        }))
-        let size = 0,
-            chunks: Buffer[] = []
-        const fail = () => {
-            if (this.child === child) this.stop()
-        }
-        child.on('error', fail).on('close', fail)
-        child.stdin.on('error', fail)
-        child.stdout.on('error', fail).on('data', (data: Buffer) => {
-            if (this.child !== child) return
-            size += data.length
-            if (!this.pending || size > 2097153) return fail()
-            chunks.push(data)
-            const end = data.indexOf(10)
-            if (end < 0) return
-            if (end !== data.length - 1) return fail()
-            this.pending.resolve(Buffer.concat(chunks).toString('utf8'))
-            this.pending = undefined
-            size = 0
-            chunks = []
-        })
-    }
-    async read(signal: AbortSignal) {
-        signal.throwIfAborted()
-        check(!this.failed && !this.pending)
-        const stop = () => this.stop()
-        const timeout = setTimeout(stop, 900)
-        signal.addEventListener('abort', stop, { once: true })
-        try {
-            if (!this.child) this.start()
-            return macFrame(
-                await new Promise<string>((resolve, reject) => {
-                    this.pending = { resolve, reject: () => reject(Error('Monitor unavailable')) }
-                    this.child!.stdin!.write('1')
-                }),
-            )
-        } catch (e) {
-            this.stop()
-            throw e
-        } finally {
-            clearTimeout(timeout)
-            signal.removeEventListener('abort', stop)
-        }
-    }
-    stop() {
-        this.failed = true
-        this.pending?.reject()
-        this.pending = undefined
-        this.child?.kill()
-        this.child = undefined
     }
 }

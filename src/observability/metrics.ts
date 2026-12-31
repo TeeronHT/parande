@@ -1,3 +1,4 @@
+import { processLimit } from '../core/machine.js'
 import type { MachineSample, ProcessRow, Period } from '../core/machine.js'
 
 import { resourceView, value, type Resources } from './resources.js'
@@ -65,9 +66,10 @@ export function project(
             : null
     const midpoint = (s: Snapshot) => s.processAt ?? s.monotonic
     const scan = prior && now.source === prior.source ? midpoint(now) - midpoint(prior) : 0
-    const previous = new Map(prior && valid(scan) ? prior.rows.map((r) => [r.pid, r]) : [])
-    const visible = new Set(now.rows.map((r) => r.pid))
-    const processes: ProcessRow[] = now.rows.map((r) => {
+    const previous = new Map(prior && valid(scan) ? prior.rows.slice(0, processLimit).map((r) => [r.pid, r]) : [])
+    const rows = now.rows.length > processLimit ? now.rows.slice(0, processLimit) : now.rows
+    const visible = new Set(rows.map((r) => r.pid))
+    const processes: ProcessRow[] = rows.map((r) => {
         const old = previous.get(r.pid)
         const cpu = r.ms != null && old?.ms != null && old.start === r.start ? ratio(r.ms, old.ms, scan) : null
         return {
@@ -99,7 +101,7 @@ export function project(
         free,
         used: free == null ? null : now.total - free,
         processes,
-        coverage: now.coverage,
+        coverage: now.rows.length > processLimit ? 'partial' : now.coverage,
         source: now.source ?? 'Unavailable',
         period,
         gap: !prior,

@@ -93,7 +93,7 @@ async function gpus(): Promise<Accelerator[]> {
 }
 export async function linuxResources(page: number): Promise<Resources> {
     const start = performance.now()
-    const [info, vm, pressure, net, io, whole, accelerators] = await Promise.all([
+    const [info, vm, pressure, net, io, whole, accelerators, group] = await Promise.all([
         read('/proc/meminfo'),
         read('/proc/vmstat'),
         read('/proc/pressure/memory'),
@@ -103,6 +103,7 @@ export async function linuxResources(page: number): Promise<Resources> {
             .then((names) => new Set(names))
             .catch(() => undefined),
         gpus(),
+        read('/proc/self/cgroup').then((s) => groupInfo(s)),
     ])
     const ioAt = (performance.now() + start) / 2
     const network = interfaces(net)
@@ -121,5 +122,33 @@ export async function linuxResources(page: number): Promise<Resources> {
                 d.identity += '/' + (await read('/sys/block/' + d.name + '/diskseq')).trim()
             }),
         )
-    return { ioAt, memory: memoryInfo(info, vm, pressure, page), devices: [...block, ...network], accelerators }
+    return {
+        ioAt,
+        memory: { ...memoryInfo(info, vm, pressure, page), ...group },
+        devices: [...block, ...network],
+        accelerators,
+    }
+}
+
+// Read the current unified group only. Its quota can be further restricted
+// by parent groups or CPU affinity. Never expose paths or membership names.
+export async function groupInfo(membership: string, reader: typeof read = read): Promise<Partial<Memory>> {
+    const relative = /^0::\/([^\r\n]*)$/m.exec(membership)?.[1]
+    if (
+        relative === undefined ||
+        relative.includes('\0') ||
+        relative.split('/').some((c) => c === '..' || c === '.')
+    )
+        return {}
+    const base = '/sys/fs/cgroup/' + (relative ? relative + '/' : '')
+    const [current, limit, cpu] = await Promise.all(
+        ['memory.current', 'memory.max', 'cpu.max'].map((file) => reader(base + file)),
+    )
+    const bytes = (s: string) => (/^\d+$/.test(s.trim()) && Number.isSafeInteger(Number(s)) ? Number(s) : null)
+    const m = /^(\d+)\s+(\d+)$/.exec(cpu.trim())
+    return {
+        groupCurrent: bytes(current),
+        groupLimit: bytes(limit),
+        groupCPU: m && Number(m[2]) > 0 ? Number(m[1]) / Number(m[2]) : null,
+    }
 }

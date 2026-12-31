@@ -1,4 +1,5 @@
 // Only explicitly projected fields cross the desktop bridge.
+export const processLimit = 4096
 export type Reading = number | null
 export type Period = 1000 | 2000 | 5000
 export function isPeriod(value: unknown): value is Period {
@@ -28,6 +29,9 @@ export type Memory = {
     swapOut: Reading
     pressure: 'Normal' | 'Warning' | 'Critical' | null
     stalled: Reading
+    groupCurrent: Reading
+    groupLimit: Reading
+    groupCPU: Reading
 }
 export type Volume = { name: string; total: number; available: number }
 export type Accelerator = { name: string; unified: boolean | null; busy: Reading; used: Reading; total: Reading }
@@ -55,7 +59,7 @@ export type MachineSample = {
     used: Reading
     processes: ProcessRow[]
     coverage: 'complete' | 'partial' | 'unavailable'
-    source: 'macOS native' | 'ps' | 'procfs' | 'Unavailable'
+    source: 'macOS native' | 'ps' | 'procfs' | 'Windows' | 'Unavailable'
     period: Period
     gap: boolean
     dropped: number

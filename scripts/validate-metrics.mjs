@@ -1,10 +1,10 @@
 // A short local cross-check. Only this disposable Node process is reported.
 import { setTimeout as wait } from 'node:timers/promises'
 import { collect } from '../build/src/platform/desktop/counters.js'
-import { MacSession } from '../build/src/platform/desktop/mac.js'
+import { CounterSession } from '../build/src/platform/desktop/session.js'
 import { project } from '../build/src/observability/metrics.js'
 
-const session = new MacSession()
+const session = new CounterSession()
 const signal = new AbortController().signal
 const mib = (n) => (n == null ? '—' : (n / 1048576).toFixed(1) + ' MiB')
 async function measure() {

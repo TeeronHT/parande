@@ -1413,3 +1413,9 @@ dialog button {
 #machinePage.process-view #processDetails {
     row-gap: 9px;
 }
+
+#processList td.scrollSpace {
+    padding: 0;
+    border: 0;
+    pointer-events: none;
+}

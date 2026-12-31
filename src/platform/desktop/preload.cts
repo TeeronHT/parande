@@ -1,12 +1,20 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { Bridge } from '../../core/types.js'
+const listeners = new Set<Parameters<Bridge['onMachine']>[0]>()
+ipcRenderer.on('machine:sample', (_, sample, serial) => {
+    try {
+        for (const listener of listeners) listener(sample)
+    } finally {
+        ipcRenderer.send('machine:consumed', serial)
+    }
+})
 const api: Bridge = {
     observeMachine: (enabled) => {
         if (enabled === false || enabled === 1000 || enabled === 2000 || enabled === 5000)
             ipcRenderer.send('machine:observe', enabled)
     },
     onMachine: (fn) => {
-        ipcRenderer.on('machine:sample', (_, sample) => fn(sample))
+        listeners.add(fn)
     },
     pick: (folder) => ipcRenderer.invoke('pick', folder),
     list: (id) => ipcRenderer.invoke('list', id),

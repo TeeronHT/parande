@@ -1,15 +1,14 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { cpus, totalmem, freemem, release } from 'node:os'
-import { MacSession } from './mac.js'
+import { CounterSession } from './session.js'
 import { linuxResources } from './linux.js'
 import type { Resources } from '../../observability/resources.js'
-import type { MachineSample } from '../../core/machine.js'
+import { processLimit as limit, type MachineSample } from '../../core/machine.js'
 import { parse } from 'node:path'
 import { readdir, readFile, statfs } from 'node:fs/promises'
 import type { Counter, Snapshot } from '../../observability/metrics.js'
 const execute = promisify(execFile)
-const limit = 4096
 type Table = Pick<Snapshot, 'rows' | 'coverage'>
 const unavailable: Table = { rows: [], coverage: 'unavailable' }
 
@@ -144,17 +143,19 @@ async function table(signal: AbortSignal): Promise<Table> {
     return unavailable
 }
 async function capacity() {
-    const root = process.platform === 'win32' ? parse(process.execPath).root : '/'
+    const root = process.platform === 'win32' ? parse(process.env.SystemRoot || process.execPath).root : '/'
     const s = await statfs(root)
     return [{ name: 'System volume', total: s.blocks * s.bsize, available: s.bavail * s.bsize }]
 }
 async function local(
     signal: AbortSignal,
-    mac: MacSession,
+    session: CounterSession,
 ): Promise<Table & Resources & { processAt?: number; source: MachineSample['source'] }> {
-    if (process.platform === 'darwin') {
+    if (process.platform === 'darwin' || process.platform === 'win32') {
         try {
-            return await mac.read(signal)
+            const native = await session.read(signal)
+            if (native.source === 'Windows') return { ...native, volumes: await capacity().catch(() => []) }
+            return native
         } catch {
             signal.throwIfAborted()
         }
@@ -174,8 +175,8 @@ async function local(
             processes.coverage === 'unavailable' ? 'Unavailable' : process.platform === 'linux' ? 'procfs' : 'ps',
     }
 }
-export async function collect(signal: AbortSignal, session?: MacSession): Promise<Snapshot> {
-    const mac = session ?? new MacSession()
+export async function collect(signal: AbortSignal, session?: CounterSession): Promise<Snapshot> {
+    const helper = session ?? new CounterSession()
     try {
         signal.throwIfAborted()
         const monotonic = performance.now(),
@@ -201,7 +202,7 @@ export async function collect(signal: AbortSignal, session?: MacSession): Promis
             free: freemem(),
         }
         const start = performance.now()
-        const data = await local(signal, mac)
+        const data = await local(signal, helper)
         signal.throwIfAborted()
         const end = performance.now()
         return {
@@ -212,6 +213,6 @@ export async function collect(signal: AbortSignal, session?: MacSession): Promis
             duration: end - monotonic,
         }
     } finally {
-        if (!session) mac.stop()
+        if (!session) helper.stop()
     }
 }

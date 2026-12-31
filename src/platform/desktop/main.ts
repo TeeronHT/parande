@@ -84,13 +84,28 @@ else
                 return fn(...args)
             })
         }
-        const sampling = new Sampling((sample) => {
-            if (!wc.isDestroyed()) wc.send('machine:sample', sample)
+        // Keep only one unacknowledged frame. A slow renderer should leave
+        // gaps in the timeline instead of queuing copies of the process list.
+        let serial = 0,
+            awaiting = 0
+        const sampling = new Sampling(
+            (sample) => {
+                if (!wc.isDestroyed()) {
+                    awaiting = ++serial
+                    wc.send('machine:sample', sample, awaiting)
+                }
+            },
+            undefined,
+            () => !awaiting,
+        )
+        ipcMain.on('machine:consumed', (event, id) => {
+            if (trusted(event) && awaiting === id) awaiting = 0
         })
         let observing: Period | false = false
         const updateSampling = () => sampling.subscribe(win.isVisible() && !win.isMinimized() ? observing : false)
         const endSampling = () => {
             observing = false
+            awaiting = 0
             sampling.stop()
         }
         ipcMain.on('machine:observe', (event, ...args) => {

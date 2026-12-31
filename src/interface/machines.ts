@@ -163,16 +163,37 @@ export function machineView() {
         chosen = row
         timeline.select(row)
         details()
-        body.querySelector('.selected')?.classList.remove('selected')
-        const active = row && body.children[visible.indexOf(row)]
-        active?.classList.add('selected')
-        if (reveal) active?.scrollIntoView({ block: 'nearest' })
+        if (reveal && row) {
+            const top = visible.indexOf(row) * rowHeight
+            const viewport = list.clientHeight - (table.tHead?.offsetHeight ?? 0)
+            if (top < list.scrollTop) list.scrollTop = top
+            else if (top + rowHeight > list.scrollTop + viewport) list.scrollTop = top + rowHeight - viewport
+        }
+        renderWindow()
     }
     $('clearProcess').onclick = () => {
         select()
         list.focus()
     }
     const compare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+    // Keep a real table and sticky header. Two empty sections preserve the
+    // scroll range without keeping thousands of offscreen rows in the DOM.
+    const table = body.closest('table')!
+    const rowHeight = 27
+    function spacer() {
+        const group = el('tbody')
+        group.setAttribute('aria-hidden', 'true')
+        const cell = group.insertRow().insertCell()
+        cell.colSpan = 5
+        cell.className = 'scrollSpace'
+        return group
+    }
+    const above = spacer(),
+        below = spacer()
+    body.before(above)
+    body.after(below)
+    list.onscroll = renderWindow
+    new ResizeObserver(renderWindow).observe(list)
     function drawRows() {
         const term = query.value.trim().toLowerCase()
         visible = (sample?.processes ?? []).filter(
@@ -199,15 +220,34 @@ export function machineView() {
                 : sample
                   ? 'No matching processes'
                   : 'Reading processes…'
-        // Keep the table and its keyboard focus in place between samples.
-        while (body.children.length > visible.length) body.lastChild!.remove()
-        visible.forEach((row, i) => {
+        table.setAttribute('aria-rowcount', String(visible.length + 1))
+        renderWindow()
+    }
+    function renderWindow() {
+        if (list.hidden || page.hidden) return
+        const padding = 10
+        const count = Math.ceil(list.clientHeight / rowHeight) + padding * 2
+        const start = Math.max(
+            0,
+            Math.min(visible.length - count, Math.floor(list.scrollTop / rowHeight) - padding),
+        )
+        const end = Math.min(visible.length, start + count)
+        above.hidden = start === 0
+        below.hidden = end === visible.length
+        above.rows[0].cells[0].style.height = start * rowHeight + 'px'
+        below.rows[0].cells[0].style.height = (visible.length - end) * rowHeight + 'px'
+        while (body.children.length > end - start) body.lastChild!.remove()
+        for (let index = start; index < end; index++) {
+            const i = index - start,
+                row = visible[index]
             let tr = body.children[i] as HTMLTableRowElement
             if (!tr) {
                 tr = el('tr')
                 for (let k = 0; k < 5; k++) tr.append(el('td'))
                 body.append(tr)
             }
+            tr.dataset.index = String(index)
+            tr.setAttribute('aria-rowindex', String(index + 2))
             tr.classList.toggle('selected', row.key === chosen?.key)
             const cells = [
                 row.name,
@@ -219,12 +259,12 @@ export function machineView() {
             cells.forEach((v, j) => {
                 if (tr.cells[j].textContent !== v) tr.cells[j].textContent = v
             })
-        })
+        }
     }
     body.onclick = (e) => {
         const row = (e.target as Element).closest('tr')
         if (row) {
-            select(visible[row.sectionRowIndex])
+            select(visible[Number(row.dataset.index)])
             list.focus({ preventScroll: true })
         }
     }
@@ -475,6 +515,7 @@ export function machineView() {
             paint()
             task.clear()
             body.replaceChildren()
+            above.hidden = below.hidden = true
             query.value = ''
             list.scrollTop = 0
             $('processDetails').hidden = true

@@ -106,6 +106,12 @@ export function inspect(section: Section, s: Frame, events: Observation[], span:
     }
     const m = s.memory
     if (section === 'CPU') {
+        if (m.groupCPU != null)
+            note(
+                'Local cgroup quota · ' +
+                    m.groupCPU.toFixed(2) +
+                    ' logical CPUs. The table covers the OS CPU counters.',
+            )
         const all = [s.shares, ...s.perCore]
         table(
             'Logical CPUs',
@@ -114,6 +120,12 @@ export function inspect(section: Section, s: Frame, events: Observation[], span:
         )
         note('The total weights each logical CPU by measured time. Thread counts are shown on process selection.')
     } else if (section === 'Memory') {
+        if (m.groupCurrent != null || m.groupLimit != null) {
+            table('Local cgroup', ['Current', 'Configured limit'], [[bytes(m.groupCurrent), bytes(m.groupLimit)]])
+            note(
+                'Host memory is shown separately. An unset or unreadable limit appears as a dash. Parent limits can also apply.',
+            )
+        }
         table(
             'Physical memory',
             ['Reading', 'Value'],

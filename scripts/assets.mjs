@@ -30,7 +30,12 @@ if (process.platform === 'darwin') {
         ],
         { stdio: 'inherit' },
     )
-    if (result.status !== 0) {
+    // Ad hoc signing covers local development builds only.
+    if (
+        result.status !== 0 ||
+        spawnSync('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', output]).status !== 0 ||
+        spawnSync('/usr/bin/codesign', ['--verify', '--strict', output]).status !== 0
+    ) {
         rmSync(output, { force: true })
         console.warn('Native monitor unavailable. Using basic macOS counters.')
     }
