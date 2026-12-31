@@ -83,6 +83,16 @@ External changes reload clean files. An edited tab keeps its buffer and shows a 
 
 Right-click **Notes** and choose **Export notebook…** to save a JSON copy with folders, formatting and trashed notes. **Import notebook…** adds copies with new IDs. Restoring twice creates duplicates. Archives contain private text in the clear and are limited to 128 MiB. If two browser tabs edit the same note concurrently, a conflicting save creates a second note. Refresh other tabs to see it.
 
+### Machines
+
+Click the monitor icon on the left to inspect **This Mac** or **This machine**. It opens beside your files. The terminal can stay open below it. Use ⌘F or Ctrl F to filter by process name or PID, then use the arrow keys to inspect a process. Click a column header to sort. Pause freezes the current view. Switching tabs stops sampling. Closing Machines clears the live history.
+
+CPU at the top covers all logical CPUs. In the table, 100% means one logical CPU, so a multithreaded process can exceed 100%. The first reading needs two samples. Host memory is total physical memory minus free memory, including cache. Process memory is resident size. Shared pages can appear in more than one process. Values can differ from Activity Monitor. A dash indicates an unavailable reading.
+
+The live desktop view covers processes visible to your OS account. Process names can reveal private activity. The monitor keeps at most five minutes in memory and has no export, remote access or process controls. The browser has no live Machines view. macOS uses the system process listing, Linux uses procfs and Windows process rows are pending.
+
+For a quick check on a Mac, open a disposable file, type an edit, and run `yes > /dev/null` in Parande’s terminal. Select Machines, filter for `yes` and check the CPU column. Click the terminal and press Control-C to stop the job. Return to the file and undo the edit.
+
 ## Local data
 
 Desktop notes and recovery copies use IndexedDB in the Parande Desktop profile. On macOS the profile is under ~/Library/Application Support/Parande Desktop. A recent.json file stores up to 24 recently opened paths. A small workspace.json records authorized paths on a normal quit when restoration is enabled. Recovered files open separately. Review them and save to a new name.

@@ -42,9 +42,10 @@
         <main>
             <nav>
                 <button id="explore" class="on" data-icon="files" title="Explorer"></button>
-                <button id="search" data-icon="search" title="Search workspace"></button>
                 <button id="notes" data-icon="note" title="Notes"></button>
+                <button id="machines" data-icon="machine" title="Machines" hidden></button>
                 <button id="term" data-icon="term" title="Terminal"></button>
+                <button id="search" data-icon="search" title="Search workspace"></button>
                 <div class="fill"></div>
                 <button id="trash" data-icon="trash" title="Trash"></button>
             </nav>
@@ -99,6 +100,80 @@
                         <button id="exportNote" title="Export as text" data-icon="download"></button>
                     </div>
                     <div id="documents"></div>
+                    <section id="machinePage" aria-label="Local machine" hidden>
+                        <div class="machine-head">
+                            <div>
+                                <h2 id="hostTitle"></h2>
+                                <div id="hostSpecs">Reading system information…</div>
+                            </div>
+                            <span class="fill"></span>
+                            <div class="machine-state">
+                                <span id="liveState" role="status">Starting</span> <span id="sampleTime"></span>
+                            </div>
+                            <button id="pauseSampling">Pause</button>
+                        </div>
+                        <div class="plots">
+                            <section title="Busy time across all logical CPUs">
+                                <div class="plot-heading"><strong>CPU</strong><span id="cpuValue">—</span></div>
+                                <div id="cpuPlot"></div>
+                            </section>
+                            <section title="Physical memory minus free memory. Includes cache.">
+                                <div class="plot-heading"><strong>Memory</strong><span id="memValue">—</span></div>
+                                <div id="memPlot"></div>
+                            </section>
+                        </div>
+                        <div class="process-tools">
+                            <strong>Processes</strong><span id="rowCount"></span><span class="fill"></span>
+                            <input
+                                type="search"
+                                id="processQuery"
+                                placeholder="Filter by name or PID"
+                                aria-label="Filter processes by name or PID"
+                                autocomplete="off"
+                                spellcheck="false"
+                            />
+                        </div>
+                        <div id="processDetails" hidden>
+                            <div><b id="chosenName"></b><span id="chosenState"></span></div>
+                            <div>
+                                <span id="chosenCPU"></span>
+                                <div id="taskCPU"></div>
+                            </div>
+                            <div>
+                                <span id="chosenMemory"></span>
+                                <div id="taskMemory"></div>
+                            </div>
+                            <button id="clearProcess" data-icon="close" title="Clear selection"></button>
+                        </div>
+                        <div
+                            id="processList"
+                            tabindex="0"
+                            role="region"
+                            aria-label="Processes. Use the arrow keys to select a process."
+                        >
+                            <table aria-label="Running processes">
+                                <thead>
+                                    <tr>
+                                        <th><button data-order="name">Name</button></th>
+                                        <th><button data-order="pid">PID</button></th>
+                                        <th>
+                                            <button data-order="cpu" title="100% represents one logical CPU">
+                                                CPU %
+                                            </button>
+                                        </th>
+                                        <th>
+                                            <button data-order="resident" title="Resident memory">Memory</button>
+                                        </th>
+                                    </tr>
+                                </thead>
+                                <tbody id="processRows"></tbody>
+                            </table>
+                            <div class="muted" id="noProcesses">Reading processes…</div>
+                        </div>
+                        <div id="machineLegend">
+                            Process CPU · 100% per logical CPU<span class="fill"></span><span id="coverage"></span>
+                        </div>
+                    </section>
                     <div id="find" hidden>
                         <div>
                             <button id="expand" data-icon="right" title="Show Replace"></button

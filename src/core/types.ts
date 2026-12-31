@@ -16,6 +16,8 @@ export type Change = {
 }
 export type Changed = { updates: Entry[]; removed: string[]; created?: Entry }
 export interface Bridge extends Files {
+    observeMachine(enabled: boolean): void
+    onMachine(fn: (sample: import('./machine.js').MachineEvent) => void): void
     change(request: Change): Promise<Changed>
     recent(action: 'add' | 'list' | 'clear', id?: string): Promise<Entry[]>
     onOpen(fn: (entries: Entry[], errors: string[]) => void): void

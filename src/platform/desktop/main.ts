@@ -1,3 +1,4 @@
+import { Sampling } from './sampling.js'
 import {
     app,
     shell,
@@ -82,6 +83,28 @@ else
                 return fn(...args)
             })
         }
+        const sampling = new Sampling((sample) => {
+            if (!wc.isDestroyed()) wc.send('machine:sample', sample)
+        })
+        let observing = false
+        const updateSampling = () => sampling.subscribe(observing && win.isVisible() && !win.isMinimized())
+        const endSampling = () => {
+            observing = false
+            sampling.stop()
+        }
+        ipcMain.on('machine:observe', (event, ...args) => {
+            if (!trusted(event) || args.length !== 1 || typeof args[0] !== 'boolean') return
+            observing = args[0]
+            updateSampling()
+        })
+        win.on('hide', () => sampling.stop())
+        win.on('minimize', () => sampling.stop())
+        win.on('show', updateSampling)
+        win.on('restore', updateSampling)
+        wc.on('render-process-gone', endSampling)
+        wc.on('destroyed', endSampling)
+        wc.on('did-start-loading', endSampling)
+        win.on('closed', () => sampling.stop())
         handle('pick', async (folder) => {
             const result = await dialog.showOpenDialog(win, {
                 properties: folder ? ['openDirectory'] : ['openFile', 'multiSelections'],

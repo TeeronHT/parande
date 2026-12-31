@@ -1,3 +1,4 @@
+import { machineView } from './machines.js'
 import { choose, navigation, beneath, fileActions } from './explorer.js'
 import type { Change } from '../core/types.js'
 import { documentFind } from './find.js'
@@ -45,10 +46,43 @@ let zoom = Number(localStorage.getItem('zoom')) || 100
 const tree = $('tree'),
     tabs = $('tabs')
 buttons()
+const machine = machineView()
+const machineID = 'view:local-machine'
+let lastDoc: Doc | undefined
+$('machines').hidden = !window.parande
+$('machines').onclick = () => {
+    setMode('machines')
+    showMachine()
+}
+function showMachine(record = true) {
+    if (active) {
+        lastDoc = active
+        if (record) {
+            history.push(active.id)
+            forward.length = 0
+        }
+        active.view.root.hidden = true
+        active = undefined
+    }
+    $('find').hidden = true
+    $('documents').hidden = true
+    machine.show()
+    tabBar()
+    renderTree()
+}
+function closeMachine() {
+    const visible = machine.active
+    machine.close()
+    $('documents').hidden = false
+    if (mode === 'machines') setMode('explore')
+    if (visible) activate(lastDoc && docs.has(lastDoc.id) ? lastDoc : Array.from(docs.values()).at(-1), false)
+    else tabBar()
+    lastDoc = undefined
+}
 const { locate, find, dismiss } = documentFind(() => active)
 const panel = terminal(
     () => selected?.id ?? active?.file?.id ?? roots.find((f) => f.folder)?.id,
-    () => active?.view.focus(),
+    () => (machine.active ? machine.filter() : active?.view.focus()),
 )
 $('platform').textContent = window.parande ? 'Local' : 'Browser'
 $('toggleTerm').title = $('term').title = window.parande
@@ -84,6 +118,12 @@ drag('sizer', (e) =>
 )
 new ResizeObserver(() => active?.view.paint()).observe($('documents'))
 function position() {
+    if (machine.active) {
+        $('status').textContent = 'Read only'
+        $('language').textContent = 'Machines'
+        $('encoding').textContent = $('position').textContent = ''
+        return
+    }
     const d = active
     $('status').textContent = !d
         ? ''
@@ -151,8 +191,10 @@ function tabBar() {
         t.append(x)
         tabs.append(t)
     }
+    if (machine.opened) tabs.append(machine.tab(() => showMachine(), closeMachine))
+    $('zoomReset').hidden = machine.active
     tabs.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-    $('blank').hidden = !!active
+    $('blank').hidden = !!active || machine.active
     $('format').hidden = !active?.note
     $('back').toggleAttribute('disabled', !history.length)
     $('forward').toggleAttribute('disabled', !forward.length)
@@ -162,6 +204,15 @@ tabs.onwheel = (e) => {
     tabs.scrollLeft += e.deltaY
 }
 function activate(d?: Doc, record = true) {
+    if (machine.active) {
+        if (record) {
+            history.push(machineID)
+            forward.length = 0
+        }
+        machine.hide()
+        $('documents').hidden = false
+        if (mode === 'machines') setMode('explore')
+    }
     if (active && active !== d) {
         active.view.root.hidden = true
         if (record) {
@@ -185,9 +236,16 @@ function navigate(back: boolean) {
     const from = back ? history : forward,
         to = back ? forward : history
     while (from.length) {
-        const d = docs.get(from.pop()!)
-        if (d && d !== active) {
+        const id = from.pop()!
+        if (id === machineID && machine.opened && !machine.active) {
             if (active) to.push(active.id)
+            showMachine(false)
+            return
+        }
+        const d = docs.get(id)
+        if (d && d !== active) {
+            if (machine.active) to.push(machineID)
+            else if (active) to.push(active.id)
             activate(d, false)
             return
         }
@@ -415,10 +473,12 @@ async function closeDoc(d: Doc) {
         if (closed.length > 15) closed.shift()
     }
     docs.delete(d.id)
+    if (lastDoc === d) lastDoc = undefined
     d.view.root.remove()
     if (active === d) {
         active = undefined
-        activate(Array.from(docs.values()).at(-1))
+        if (!docs.size && machine.opened) showMachine(false)
+        else activate(Array.from(docs.values()).at(-1))
     } else tabBar()
     return true
 }
@@ -696,6 +756,13 @@ function renderTree() {
         )
     watchWorkspace()
     tree.replaceChildren()
+    if (mode === 'machines') {
+        const n = row(machine.title, machineID, 'machine', 0, false)
+        n.classList.toggle('active', machine.active)
+        n.onclick = () => showMachine()
+        tree.append(el('div', 'muted', 'Local · Read only'))
+        return
+    }
     if (mode === 'trash') {
         for (const n of notebook.values())
             if (n.trashed) {
@@ -743,13 +810,19 @@ function setMode(name: string) {
     controller?.abort()
     $('sidebar').hidden = false
     $('sideTitle').textContent = (
-        { explore: 'Explorer', notes: 'Notes', search: 'Search', quick: 'Quick Open', trash: 'Trash' } as Record<
-            string,
-            string
-        >
+        {
+            machines: 'Machines',
+            explore: 'Explorer',
+            notes: 'Notes',
+            search: 'Search',
+            quick: 'Quick Open',
+            trash: 'Trash',
+        } as Record<string, string>
     )[name]
+    for (const id of ['newNote', 'openFile', 'openFolder', 'refresh', 'recent'])
+        $(id).hidden = mode === 'machines' || (id === 'recent' && !window.parande)
     const finding = mode === 'search' || mode === 'quick'
-    for (const id of ['explore', 'search', 'notes', 'trash'])
+    for (const id of ['explore', 'search', 'notes', 'trash', 'machines'])
         $(id).classList.toggle('on', name === id || (finding && id === 'search'))
     $('workspaceRegex').hidden = mode !== 'search'
     $('searchBox').hidden = !finding
@@ -873,6 +946,16 @@ window.addEventListener('keydown', (e) => {
     if (!(e.metaKey || e.ctrlKey) || e.defaultPrevented) return
     if (e.target === $('screen') && e.ctrlKey && !e.shiftKey) return
     let action: (() => unknown) | undefined
+    if (machine.active && key === 'f' && !e.shiftKey) {
+        e.preventDefault()
+        machine.filter()
+        return
+    }
+    if (machine.active && key === 'w') {
+        e.preventDefault()
+        closeMachine()
+        return
+    }
     if (key === 'f') action = e.shiftKey ? () => setMode('search') : () => find(e.altKey)
     if (key === 'h' && e.ctrlKey) action = () => find(true)
     if (key === 'g')

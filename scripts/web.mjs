@@ -9,7 +9,7 @@ createServer(async (req, res) => {
     const route = req.url
     if (
         req.headers.host !== '127.0.0.1:' + port ||
-        !/^\/(core|interface|editor|workspace|terminal|notebook|platform\/browser)\/[\w-]+\.(html|css|js)$/.test(
+        !/^\/(core|interface|editor|workspace|observability|terminal|notebook|platform\/browser)\/[\w-]+\.(html|css|js)$/.test(
             route,
         )
     ) {

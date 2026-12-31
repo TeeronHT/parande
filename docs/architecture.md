@@ -35,6 +35,14 @@ The host creates a private request directory for each app run. The Unix terminal
 
 The host pauses a PTY with 256 Ki UTF-16 units of unacknowledged output and resumes it below 64 Ki. The preload acknowledges chunks after the terminal parser consumes them. The renderer caches rows that have scrolled off the live grid.
 
+## Local machine metrics
+
+The existing file watcher and the Machines sampler have independent lifetimes. The renderer may request one boolean subscription. The host verifies the sending frame and accepts no target, executable, arguments, paths or sampling interval. A hidden or closed window, a paused or inactive tab and renderer teardown stop sampling. The same renderer still has the existing file and shell bridge. This is a personal desktop monitor.
+
+The host reads system counters and a bounded list of up to 4,096 process records. macOS invokes the fixed system ps executable without a shell, requesting short names and counters. Linux reads numeric procfs entries in batches. The host projects a fixed set of display fields before sending them to the UI. Process identity uses a session ID, PID and start time. macOS start times from ps have one-second precision. A skipped, failed or late read must not manufacture a zero CPU reading.
+
+The shared calculation code keeps a maximum of 300 points for the machine and 300 for a single selected process. The UI expands its time scale as samples arrive and leaves gaps after interruptions. There is no telemetry database, remote collection or web API. The account-filtering fixture only tests a projection. A remote service will need to establish identity and permissions independently before collecting or publishing shared data.
+
 ## Tests
 
 npm test builds the project and runs logic, filesystem, search, RTF and PTY tests. npm run test:ui uses a temporary desktop profile and disposable files. It exercises rich-text undo, a file save, editor isolation, the panel height cap and shell visibility. Use an isolated account or VM for security-sensitive tests.

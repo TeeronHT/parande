@@ -107,6 +107,40 @@ app.on('browser-window-created', (_, window) => {
                 assert.equal(await run('document.querySelectorAll("textarea")[1].value'), 'Open command fixture')
                 assert.equal(fs.readFileSync(source, 'utf8'), '\ufeff// ' + original.slice(1))
             }
+            await run('area.focus();area.setSelectionRange(0,0);document.execCommand("insertText",false,"draft ")')
+            await run('window.machineTicks=0;window.parande.onMachine(()=>window.machineTicks++)')
+            await click('#machines')
+            await wait('window.machineTicks>=2 && document.querySelector("#cpuValue").textContent.includes("%")')
+            assert.equal(await run('document.querySelector("#panel").hidden'), false)
+            if (process.platform !== 'win32') {
+                await wait('document.querySelector("#processRows tr")!==null')
+                await run(
+                    'document.querySelector("#processQuery").focus();document.execCommand("insertText",false,"' +
+                        process.pid +
+                        '")',
+                )
+                await wait(
+                    'Array.from(document.querySelectorAll("#processRows tr")).some(r=>r.cells[1].textContent==="' +
+                        process.pid +
+                        '")',
+                )
+                await click('#processRows tr')
+                await wait('!document.querySelector("#processDetails").hidden')
+            }
+            await click('#pauseSampling')
+            await wait('document.querySelector("#liveState").textContent==="Paused"')
+            await click('#pauseSampling')
+            await click('#tabs .tab[title$="hello.ts"]')
+            assert.equal(await run('area.value.startsWith("draft // ")'), true)
+            await run('document.execCommand("undo")')
+            assert.equal(await run('area.value.startsWith("// ")'), true)
+            const ticks = await run('window.machineTicks')
+            await new Promise((r) => setTimeout(r, 1200))
+            assert.equal(await run('window.machineTicks'), ticks)
+            await click('.machine-tab')
+            await click('#tabs .tab.active button[title^="Close"]')
+            assert.equal(await run('document.querySelector("#processRows").childElementCount'), 0)
+            assert.equal(fs.readFileSync(source, 'utf8'), '\ufeff// ' + original.slice(1))
             done()
         } catch (error) {
             done(error)

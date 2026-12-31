@@ -369,7 +369,7 @@ strong {
     padding: 0;
     margin-left: auto;
 }
-.tab:not(:hover):not(.active) button:not(.dirty) {
+.tab:not(:hover):not(.active) button:not(.dirty):not(.machine-tab) {
     visibility: hidden;
 }
 .tab button:hover {
@@ -828,4 +828,365 @@ dialog button {
 .code.large .source textarea {
     color: var(--fg);
     -webkit-text-fill-color: currentColor;
+}
+
+/* Machine view */
+.tab .machine-tab {
+    width: auto;
+    visibility: visible;
+    margin: 0 6px 0 0;
+    color: inherit;
+    background: none;
+}
+.machine-tab svg {
+    color: var(--accent);
+}
+#machinePage {
+    --teal: #6acabb;
+    --muted: var(--dim);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1;
+    overflow: auto;
+    font-variant-numeric: tabular-nums;
+    container-type: size;
+}
+.machine-head,
+.process-tools,
+.plot-heading,
+#machineLegend {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.machine-head,
+.process-tools,
+#machineLegend,
+.plots,
+#processDetails {
+    flex: none;
+    border-bottom: 1px solid var(--rule);
+}
+.machine-head {
+    padding: 14px 20px;
+}
+.machine-head h2 {
+    margin: 0 0 4px;
+    font-size: 16px;
+    font-weight: 550;
+}
+#hostSpecs,
+#sampleTime,
+#machineLegend,
+#rowCount,
+#chosenState {
+    font-size: 11.5px;
+    color: var(--dim);
+}
+.machine-state {
+    display: grid;
+    justify-items: end;
+    gap: 4px;
+}
+#liveState {
+    font-size: 12px;
+    color: var(--dim);
+}
+#liveState:before {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    vertical-align: 2px;
+}
+#liveState.live {
+    color: var(--teal);
+}
+#pauseSampling,
+#processQuery {
+    border: 1px solid var(--rule);
+    height: 27px;
+    background: var(--chrome);
+    padding: 0 9px;
+    border-radius: 4px;
+    color: var(--fg);
+    font-size: 12px;
+}
+#pauseSampling:hover {
+    background: var(--hover);
+}
+#pauseSampling {
+    min-width: 68px;
+}
+.plots {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+}
+.plots section {
+    padding: 14px 20px 12px;
+    min-width: 0;
+}
+.plots section + section {
+    border-left: 1px solid var(--rule);
+}
+.plot-heading {
+    justify-content: space-between;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+}
+.plot-heading strong {
+    color: var(--dim);
+}
+.plot-heading span {
+    font: 14px var(--mono);
+    color: var(--accent);
+}
+#memValue {
+    color: var(--teal);
+}
+.trend {
+    color: var(--accent);
+}
+.trend.memory {
+    color: var(--teal);
+}
+.trend svg {
+    width: 100%;
+    height: clamp(70px, 13vh, 135px);
+    display: block;
+    overflow: hidden;
+    background-image:
+        linear-gradient(var(--rule) 1px, transparent 1px),
+        linear-gradient(to right, var(--rule) 1px, transparent 1px);
+    background-size:
+        100% 25%,
+        20% 100%;
+    box-shadow: inset -1px -1px var(--rule);
+}
+.trend path:first-child {
+    fill: currentColor;
+    opacity: 0.13;
+}
+.trend path + path {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linejoin: round;
+}
+.trend circle {
+    fill: currentColor;
+}
+.timeAxis {
+    display: flex;
+    justify-content: space-between;
+    color: var(--dim);
+    font: 10px var(--mono);
+    margin-top: 6px;
+}
+.process-tools {
+    padding: 8px 20px;
+}
+#processQuery {
+    width: min(48%, 210px);
+}
+#processQuery:focus {
+    border-color: var(--accent);
+}
+#processDetails {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr 1fr auto;
+    padding: 9px 16px 9px 20px;
+    align-items: center;
+    background: var(--chrome);
+    gap: 18px;
+}
+#processDetails > div {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+}
+#chosenName,
+#chosenState {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+#processDetails .trend svg {
+    height: 21px;
+    background: none;
+    box-shadow: none;
+}
+#chosenCPU,
+#chosenMemory {
+    font: 11px var(--mono);
+}
+#processList {
+    flex: 1;
+    min-height: 100px;
+    overflow: auto;
+    outline: none;
+    overflow-anchor: none;
+}
+#processList:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+}
+#processList table {
+    width: 100%;
+    table-layout: fixed;
+    border-spacing: 0;
+}
+#processList th {
+    position: sticky;
+    top: 0;
+    background: var(--chrome);
+    border-bottom: 1px solid var(--rule);
+    font-weight: 500;
+}
+#processList th,
+#processList td {
+    text-align: right;
+    padding: 0 20px 0 0;
+    width: 21%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+#processList :is(th, td):first-child {
+    text-align: left;
+    width: 37%;
+    padding-left: 20px;
+}
+#processList th button {
+    font-size: 11.5px;
+    padding: 0;
+    height: 28px;
+}
+#processList th button:focus-visible {
+    outline-offset: -1px;
+}
+#processList th[aria-sort='ascending'] button:after {
+    content: '↑';
+}
+#processList th[aria-sort='descending'] button:after {
+    content: '↓';
+}
+#processList th:not([aria-sort='none']) button {
+    color: var(--accent);
+}
+#processList tr {
+    scroll-margin-top: 30px;
+}
+#processList td {
+    font: 12px var(--mono);
+    height: 27px;
+    color: var(--dim);
+}
+#processList td:first-child {
+    font: 12.5px system-ui;
+    color: var(--fg);
+}
+#processList tbody tr:hover {
+    background: var(--hover);
+}
+#processList tbody tr.selected {
+    background: var(--active);
+    box-shadow: inset 2px 0 var(--accent);
+}
+#processList tr.selected td {
+    color: var(--fg);
+}
+#machineLegend {
+    height: 25px;
+    border-bottom: none;
+    border-top: 1px solid var(--rule);
+    padding: 0 20px;
+    font-size: 11px;
+}
+@container (max-width:620px) {
+    .machine-head,
+    .process-tools,
+    .plots section {
+        padding: 10px;
+    }
+    .plot-heading {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 4px;
+    }
+    .plot-heading span {
+        font-size: 11px;
+    }
+    .timeAxis span:not(:first-child, :last-child),
+    #coverage {
+        display: none;
+    }
+    .machine-head {
+        flex-wrap: wrap;
+    }
+    #processList th,
+    #processList td {
+        padding-right: 8px;
+    }
+    #processList :is(th, td):first-child {
+        padding-left: 10px;
+        width: 30%;
+    }
+    #processList :is(th, td):last-child {
+        width: 28%;
+    }
+    #processDetails {
+        padding: 8px 10px;
+        gap: 6px;
+    }
+    #machineLegend {
+        padding: 0 10px;
+    }
+}
+@container (max-height: 470px) {
+    .machine-head {
+        padding-block: 9px;
+    }
+    .plots section {
+        padding-block: 9px;
+    }
+    .plot-heading {
+        margin-bottom: 6px;
+    }
+    .plots .trend svg {
+        height: clamp(38px, 15cqh, 70px);
+    }
+    .process-tools {
+        padding-block: 5px;
+    }
+    #processDetails {
+        padding-block: 5px;
+    }
+}
+@container (max-height: 355px) {
+    .machine-head {
+        padding-block: 5px;
+    }
+    .machine-head h2 {
+        font-size: 13px;
+    }
+    .plots section {
+        padding-block: 5px;
+    }
+    .plots .trend svg {
+        height: 32px;
+    }
+    .timeAxis {
+        margin-top: 2px;
+    }
+    #processList {
+        min-height: 64px;
+    }
+    #machineLegend {
+        height: 21px;
+    }
 }
