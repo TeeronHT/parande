@@ -4,7 +4,7 @@
         <meta charset="utf-8" />
         <meta
             http-equiv="Content-Security-Policy"
-            content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
+            content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
         />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
         <title>Parande</title>
@@ -54,7 +54,8 @@
                     <button id="newNote" data-icon="plus" title="New note"></button>
                     <button id="openFile" data-icon="file" title="Open file"></button>
                     <button id="openFolder" data-icon="folderOpen" title="Open folder"></button>
-                    <button id="refresh" data-icon="refresh" title="Refresh Explorer"></button>
+                    <button id="recent" title="Open Recent" aria-label="Open Recent">⋯</button
+                    ><button id="refresh" data-icon="refresh" title="Refresh Explorer"></button>
                 </div>
                 <div id="searchBox" hidden>
                     <input
@@ -62,7 +63,8 @@
                         placeholder="Search workspace"
                         aria-label="Search workspace"
                         autocomplete="off"
-                    /><small id="count"></small>
+                    /><button id="workspaceRegex" title="Use regular expression" aria-pressed="false">.*</button
+                    ><small id="count" aria-live="polite"></small>
                 </div>
                 <div id="tree"></div>
                 <div id="sizer"></div>
@@ -105,7 +107,9 @@
                                 title="Match case"
                             >
                                 Aa</button
-                            ><button id="word" title="Whole word">ab</button><small id="total"></small
+                            ><button id="word" title="Whole word">ab</button
+                            ><button id="regex" title="Use regular expression" aria-pressed="false">.*</button
+                            ><small id="total" aria-live="polite"></small
                             ><button id="prev" data-icon="up" title="Previous"></button
                             ><button id="next" data-icon="down" title="Next"></button
                             ><button id="closeFind" data-icon="close" title="Close Find"></button>
@@ -149,6 +153,12 @@
         <dialog id="prefs">
             <form method="dialog">
                 <h3>Settings</h3>
+                <label style="display: block"
+                    >Exclude names from workspace search<input
+                        style="margin-top: 6px"
+                        id="exclude"
+                        placeholder="Comma-separated names"
+                /></label>
                 <label
                     >Color theme<select id="theme">
                         <option>Graphite</option>

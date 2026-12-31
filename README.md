@@ -36,6 +36,9 @@ The old notebook stays under ~/Library/Application Support/Parande/notebook on m
 | New file | ⌘N | Ctrl N |
 | New note | ⇧⌘N | Ctrl Shift N |
 | Open file or folder | ⌘O or ⇧⌘O | Ctrl O or Ctrl Shift O |
+| Recent files and folders | ⌥⌘O | Ctrl Alt O |
+| Explorer context menu | Shift F10 | Shift F10 |
+| Rename selected file | F2 | F2 |
 | Save or Save As | ⌘S or ⇧⌘S | Ctrl S or Ctrl Shift S |
 | Find in document | ⌘F | Ctrl F |
 | Find and replace | ⌥⌘F | Ctrl H |
@@ -55,9 +58,34 @@ Notes autosave locally. Use the note toolbar to style a selection or change the 
 
 The desktop terminal opens below the editor. Drag its upper edge to resize it. The close icon hides the panel and the trash button ends the selected session. Up to six sessions can run at once. A shell starts in the selected folder, the active file's directory, the first workspace folder or your home directory. Commands have the same filesystem access as your account. Your shell configuration and history settings apply.
 
+### Opening files from the terminal
+
+In the integrated desktop terminal, run `open` from the directory you are working in.
+
+~~~sh
+open README.md
+open src/editor/text.ts "draft notes.md"
+open src/editor/*.ts
+open .
+~~~
+
+Each file opens in its own tab. An existing tab keeps its unsaved edits. A directory opens in the Explorer. The shell expands wildcards on macOS and Linux. Use explicit paths in PowerShell. One command accepts up to 64 paths. Missing files are reported and the other paths still open.
+
+The command is local to Parande's shells and their child processes. It doesn't change your shell configuration. On macOS use `/usr/bin/open` for the usual system behavior. The helper doesn't implement macOS flags such as `-a`. If a shell configuration overrides `open`, check `type -a open` and use `"$PARANDE_OPEN/open" README.md` on macOS or Linux. Remote SSH sessions don't inherit the local helper.
+
+### Files and search
+
+On desktop, right-click a file or nested folder to rename, move, duplicate or send it to the system Trash. Drag an item onto a folder to move it on the same filesystem. Save edits first. Duplicate copies the version on disk. Open a folder's parent to manage the folder itself. Recent paths can be cleared from Open Recent.
+
+External changes reload clean files. An edited tab keeps its buffer and shows a conflict if the disk version changes. Use Save As to keep both. Search uses open buffers first. Settings accepts comma-separated names to skip during folder traversal. Turn on `.*` for regular expressions. Replacement supports `$1`, `$2`, `$&` and `$$`. Replace All applies to the current document and takes one undo step. Narrow the search if there are more than 3,000 matches.
+
+### Notebook copies
+
+Right-click **Notes** and choose **Export notebook…** to save a JSON copy with folders, formatting and trashed notes. **Import notebook…** adds copies with new IDs. Restoring twice creates duplicates. Archives contain private text in the clear and are limited to 128 MiB. If two browser tabs edit the same note concurrently, a conflicting save creates a second note. Refresh other tabs to see it.
+
 ## Local data
 
-Desktop notes and recovery copies use IndexedDB in the Parande Desktop profile. On macOS the profile is under ~/Library/Application Support/Parande Desktop. A small workspace.json records authorized paths on a normal quit when restoration is enabled. Recovered files open separately. Review them and save to a new name.
+Desktop notes and recovery copies use IndexedDB in the Parande Desktop profile. On macOS the profile is under ~/Library/Application Support/Parande Desktop. A recent.json file stores up to 24 recently opened paths. A small workspace.json records authorized paths on a normal quit when restoration is enabled. Recovered files open separately. Review them and save to a new name.
 
 Browser notes belong to the browser profile and origin, including the port. Browser and desktop data are separate. Clearing site data removes browser notes and drafts. Neither storage area is an encrypted backup. Keep separate copies of important work.
 

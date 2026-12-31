@@ -1,13 +1,16 @@
+import { choose, navigation, beneath, fileActions } from './explorer.js'
+import type { Change } from '../core/types.js'
 import { documentFind } from './find.js'
 import { importRTF } from '../notebook/rtf.js'
 import { $, input, select, el, icon, buttons, menu, ask, drag, notify } from './dom.js'
 import type { Entry, Files, Source } from '../core/types.js'
 import { WebFiles } from '../platform/browser/files.js'
-import { records, makeNote, titleOf, persist, type Note, type Draft } from '../notebook/store.js'
+import { exportArchive, restoreArchive } from '../notebook/archive.js'
+import { saveRecord, records, makeNote, titleOf, persist, type Note, type Draft } from '../notebook/store.js'
 import { splitText, joinText } from '../editor/text.js'
 import { view } from '../editor/view.js'
 import { terminal } from '../terminal/panel.js'
-import { search, sorted, type Indexed } from '../workspace/search.js'
+import { defaults, search, sorted, type Indexed } from '../workspace/search.js'
 
 const files: Files = window.parande ?? new WebFiles()
 const notebook = new Map<string, Note>()
@@ -16,6 +19,7 @@ const children = new Map<string, Entry[]>()
 const expanded = new Set(['notes', 'folders'])
 const recovery = new Map<string, Draft>()
 type Doc = {
+    conflict?: string
     id: string
     name: string
     note?: Note
@@ -85,13 +89,15 @@ function position() {
         ? ''
         : d.saving
           ? 'Saving…'
-          : d.dirty
-            ? 'Unsaved'
-            : d.note
-              ? 'Saved'
-              : d.file
+          : d.conflict
+            ? d.conflict
+            : d.dirty
+              ? 'Unsaved'
+              : d.note
                 ? 'Saved'
-                : 'New file'
+                : d.file
+                  ? 'Saved'
+                  : 'New file'
     $('language').textContent = d ? (d.note ? 'Note' : d.view.lang) : ''
     $('encoding').textContent = d && !d.note ? 'UTF-8' + (d.base.bom ? ' BOM' : '') + '   ' + d.base.label : ''
     const pos = $('position')
@@ -109,12 +115,13 @@ function position() {
         }
     } else {
         const a = d.view.area
-        const lines = a.value.slice(0, a.selectionStart).split('\n')
-        pos.textContent = 'Ln ' + lines.length + ', Col ' + (lines.at(-1)!.length + 1)
+        const { line, column } = d.view.lineIndex().position(a.selectionStart)
+        pos.textContent = 'Ln ' + line + ', Col ' + column
     }
 }
 document.addEventListener('selectionchange', position)
 function tabBar() {
+    watchWorkspace()
     localStorage.setItem(
         'tabs',
         JSON.stringify(
@@ -192,10 +199,39 @@ $('forward').onclick = () => navigate(false)
 function raw(d: Doc) {
     return joinText(d.base, d.view.value())
 }
+function saveNote(note: Note) {
+    return saveRecord(note, (prior, copy) => {
+        notebook.set(prior.id, prior)
+        notebook.set(copy.id, copy)
+        const d = docs.get(prior.id)
+        if (d) {
+            docs.delete(prior.id)
+            d.id = copy.id
+            docs.set(copy.id, d)
+            if (active === d) localStorage.setItem('last', copy.id)
+        }
+        notify('This note changed in another tab. Both versions were kept. Your tab is editing a new copy.')
+        renderTree()
+        tabBar()
+    })
+}
+async function backup() {
+    await Promise.all(Array.from(docs.values()).map((d) => d.task))
+    if (Array.from(docs.values()).some((d) => d.note && (d.failed || d.saving)))
+        throw Error('Save changes before exporting the notebook.')
+    await exportArchive()
+}
+function restoreBackup() {
+    restoreArchive((notes) => {
+        for (const n of notes) notebook.set(n.id, n)
+        expanded.add('notes')
+        setMode('notes')
+    })
+}
 function checkpoint(d: Doc) {
     const revision = ++d.revision
     const task = d.note
-        ? persist('notes', structuredClone(d.note))
+        ? saveNote(d.note)
         : persist(
               'drafts',
               d.dirty ? { id: d.draft, name: d.name, text: raw(d), path: d.file?.path ?? '' } : d.draft,
@@ -280,7 +316,7 @@ function importNotes() {
                 const content = importRTF(new Uint8Array(await f.arrayBuffer()))
                 const stem = f.name.replace(/\.rtf$/i, '').replace(/^[a-f0-9-]{36}(--)?/i, '')
                 const note = { ...makeNote(stem), ...content }
-                await persist('notes', note)
+                await saveNote(note)
                 notebook.set(note.id, note)
                 count++
                 if (count === 1) openNote(note)
@@ -302,10 +338,12 @@ $('newNote').oncontextmenu = (e) =>
         'New file': newFile,
         'New notes folder…': () => folder(),
         'Import RTF notes…': importNotes,
+        'Export notebook…': backup,
+        'Import notebook…': restoreBackup,
     })
 async function newNote(title = '', folder = false, parent?: string) {
     const n = makeNote(title, folder, parent)
-    await persist('notes', n)
+    await saveNote(n)
     notebook.set(n.id, n)
     expanded.add('notes')
     if (parent) expanded.add(parent)
@@ -315,6 +353,7 @@ async function newNote(title = '', folder = false, parent?: string) {
     renderTree()
 }
 async function openDisk(file: Entry) {
+    remember(file)
     if (docs.has(file.id)) {
         activate(docs.get(file.id))
         return docs.get(file.id)!
@@ -388,19 +427,127 @@ function reopen() {
     if (d?.file) void openDisk(d.file)
     else if (d?.note) openNote(d.note)
 }
-async function pick(folder: boolean) {
-    for (const f of await files.pick(folder)) {
-        if (!roots.some((root) => root.id === f.id)) roots.push(f)
-        if (f.folder) {
-            selected = f
-            expanded.add(f.id)
-            children.set(f.id, sorted(await files.list(f.id)))
-        } else await openDisk(f)
+function availableFolders() {
+    const byID = new Map<string, Entry>()
+    for (const f of [...roots, ...Array.from(children.values()).flat()]) if (f.folder) byID.set(f.id, f)
+    return Array.from(byID.values())
+}
+let changing = false
+async function changeEntry(request: Change) {
+    if (!window.parande || changing) return
+    const source = [...roots, ...Array.from(children.values()).flat()].find((e) => e.id === request.id)
+    if (!source) return
+    const affected = Array.from(docs.values()).filter((d) => d.file && beneath(d.file, source))
+    if (request.kind !== 'duplicate' && affected.some((d) => d.dirty || d.saving)) {
+        notify('Save changes in this item before moving or closing it.')
+        return
+    }
+    changing = true
+    for (const d of affected) d.view.area.readOnly = true
+    try {
+        const { updates, removed, created } = await window.parande.change(request)
+        if (!updates.length && !removed.length && !created) return
+        const map = new Map(updates.map((e) => [e.id, e]))
+        const update = (e: Entry) => map.get(e.id) ?? e
+        const kept = (e: Entry) => !removed.includes(e.id)
+        roots.splice(0, roots.length, ...roots.filter(kept).map(update))
+        for (const id of removed) {
+            children.delete(id)
+            expanded.delete(id)
+        }
+        for (const [id, items] of children) children.set(id, items.filter(kept).map(update))
+        for (const d of docs.values())
+            if (d.file) {
+                if (!kept(d.file)) {
+                    await closeDoc(d)
+                    continue
+                }
+                const item = map.get(d.id)
+                if (item) {
+                    d.file = item
+                    d.name = item.name
+                    d.view.rename(item.name)
+                }
+            }
+        for (let i = closed.length - 1; i >= 0; i--) {
+            const e = closed[i].file
+            if (e && !kept(e)) closed.splice(i, 1)
+            else if (e) closed[i].file = update(e)
+        }
+        if (created && !created.parent) roots.push(created)
+        if (selected) selected = kept(selected) ? update(selected) : undefined
+        if (request.destination) {
+            expanded.add(request.destination)
+            children.set(request.destination, [])
+        }
+        if (active?.file && map.has(active.id)) remember(active.file)
+        tabBar()
+        await refreshFolders()
+    } finally {
+        for (const d of affected) d.view.area.readOnly = false
+        changing = false
+        watchWorkspace()
+    }
+}
+async function refreshFolders(ids = Array.from(children.keys())) {
+    for (const id of ids) {
+        if (!expanded.has(id) || !children.has(id)) continue
+        try {
+            children.set(id, sorted(await files.list(id)))
+        } catch {
+            children.delete(id)
+            expanded.delete(id)
+        }
+    }
+    renderTree()
+}
+function remember(f: Entry) {
+    window.parande?.recent('add', f.id).catch(() => {})
+}
+async function recent() {
+    if (!window.parande) return
+    const entries = await window.parande.recent('list')
+    if (!entries.length) return notify('No recent files or folders.')
+    choose('Open Recent', [
+        ...entries.map((f) => ({ title: f.path, action: () => openEntries([f]) })),
+        { title: 'Clear Recent Items', action: () => window.parande?.recent('clear') },
+    ])
+}
+let openQueue = Promise.resolve()
+window.parande?.onOpen((entries, errors) => {
+    openQueue = openQueue
+        .then(async () => {
+            if (errors.length) notify('Could not open ' + errors.join(', '))
+            await openEntries(entries)
+        })
+        .catch(notify)
+})
+async function openEntries(entries: Entry[]) {
+    for (const f of entries) {
+        try {
+            if (f.folder) {
+                if (!roots.some((root) => root.id === f.id)) roots.push(f)
+                selected = f
+                expanded.add(f.id)
+                children.set(f.id, sorted(await files.list(f.id)))
+                remember(f)
+            } else {
+                await openDisk(f)
+                if (!roots.some((root) => beneath(f, root))) roots.push(f)
+            }
+        } catch (e) {
+            notify(f.name + ' — ' + (e instanceof Error ? e.message : String(e)))
+        }
     }
     expanded.add('folders')
     setMode('explore')
-    renderTree()
 }
+async function pick(folder: boolean) {
+    await openEntries(await files.pick(folder))
+}
+$('recent').hidden = !window.parande
+$('recent').onclick = recent
+navigation()
 $('openFile').onclick = $('emptyFile').onclick = () => pick(false)
 $('openFolder').onclick = () => pick(true)
 $('newNote').onclick = $('emptyNote').onclick = () => newNote()
@@ -422,6 +569,10 @@ function row(label: string, id: string, kind: string, depth: number, folder = fa
     const button = el('div', 'row ' + kind + (active?.id === id ? ' active' : ''))
     button.style.paddingLeft = 8 + depth * 14 + 'px'
     button.title = label
+    button.tabIndex = 0
+    button.dataset.id = id
+    button.setAttribute('role', 'button')
+    if (folder) button.setAttribute('aria-expanded', String(expanded.has(id)))
     if (folder) {
         const arrow = icon('chev')
         arrow.classList.add('chevron')
@@ -451,6 +602,7 @@ function group(label: string, id: string, fn: () => void) {
 }
 function diskRow(f: Entry, depth: number) {
     const node = row(f.name, f.id, 'code', depth, f.folder)
+    const controls = fileActions(node, f, changeEntry, availableFolders)
     node.title = f.path
     node.onclick = async () => {
         selected = f
@@ -468,6 +620,7 @@ function diskRow(f: Entry, depth: number) {
             items['New file…'] = () => createIn(f, false)
             items['New folder…'] = () => createIn(f, true)
         } else items['Open'] = () => openDisk(f)
+        Object.assign(items, controls)
         items['Copy path'] = () => navigator.clipboard.writeText(f.path)
         if (window.parande) items['New terminal here'] = () => panel.create()
         if (roots.includes(f))
@@ -495,7 +648,7 @@ async function trash(n: Note) {
     }
     n.trashed = !n.trashed
     if (!n.trashed && n.parent && notebook.get(n.parent)?.trashed) delete n.parent
-    await persist('notes', n)
+    await saveNote(n)
     renderTree()
 }
 async function folder(parent?: string) {
@@ -518,7 +671,7 @@ function noteRows(parent?: string, depth = 1) {
                 const name = await ask('Rename', titleOf(n))
                 if (!name) return
                 n.title = name
-                await persist('notes', n)
+                await saveNote(n)
                 const d = docs.get(n.id)
                 if (d) d.name = name
                 tabBar()
@@ -532,6 +685,16 @@ function noteRows(parent?: string, depth = 1) {
 }
 function renderTree() {
     if (mode === 'search' || mode === 'quick') return
+    const focused = tree.contains(document.activeElement)
+        ? (document.activeElement as HTMLElement).dataset.id
+        : undefined
+    if (focused)
+        queueMicrotask(() =>
+            tree
+                .querySelector<HTMLElement>('[data-id="' + CSS.escape(focused) + '"]')
+                ?.focus({ preventScroll: true }),
+        )
+    watchWorkspace()
     tree.replaceChildren()
     if (mode === 'trash') {
         for (const n of notebook.values())
@@ -554,7 +717,13 @@ function renderTree() {
         noteRows()
         if (!Array.from(notebook.values()).some((n) => !hidden(n))) link('New note', () => newNote())
     }).oncontextmenu = (e) =>
-        menu(e, { 'New note': () => newNote(), 'New folder…': () => folder(), 'Import RTF notes…': importNotes })
+        menu(e, {
+            'New note': () => newNote(),
+            'New folder…': () => folder(),
+            'Import RTF notes…': importNotes,
+            'Export notebook…': backup,
+            'Import notebook…': restoreBackup,
+        })
     if (recovery.size)
         group('Recovered files', 'recovery', () => {
             for (const draft of recovery.values()) {
@@ -568,10 +737,7 @@ function renderTree() {
             }
         })
 }
-$('refresh').onclick = async () => {
-    for (const id of children.keys()) if (expanded.has(id)) children.set(id, sorted(await files.list(id)))
-    renderTree()
-}
+$('refresh').onclick = () => refreshFolders()
 function setMode(name: string) {
     mode = name
     controller?.abort()
@@ -585,6 +751,7 @@ function setMode(name: string) {
     const finding = mode === 'search' || mode === 'quick'
     for (const id of ['explore', 'search', 'notes', 'trash'])
         $(id).classList.toggle('on', name === id || (finding && id === 'search'))
+    $('workspaceRegex').hidden = mode !== 'search'
     $('searchBox').hidden = !finding
     if (finding) {
         input('query').value = ''
@@ -595,6 +762,15 @@ function setMode(name: string) {
 }
 for (const id of ['explore', 'notes', 'search', 'quick', 'trash']) $(id).onclick = () => setMode(id)
 $('toggleSide').onclick = () => ($('sidebar').hidden = !$('sidebar').hidden)
+input('exclude').value = localStorage.getItem('exclude') ?? defaults.join(', ')
+input('exclude').onchange = () => {
+    localStorage.setItem('exclude', input('exclude').value)
+    void runSearch()
+}
+$('workspaceRegex').onclick = () => {
+    $('workspaceRegex').setAttribute('aria-pressed', String($('workspaceRegex').classList.toggle('on')))
+    void runSearch()
+}
 let timer = 0
 input('query').oninput = () => {
     controller?.abort()
@@ -624,7 +800,19 @@ async function runSearch() {
     for (const d of docs.values())
         if (!d.note) items.push({ id: d.id, name: d.name, text: d.view.value(), file: d.file })
     $('count').textContent = 'Searching…'
-    const result = await search(files, roots, items, q, quick, signal)
+    let result
+    try {
+        result = await search(files, roots, items, q, quick, signal, {
+            exclude: input('exclude')
+                .value.split(',')
+                .map((x) => x.trim())
+                .filter(Boolean),
+            regex: !quick && $('workspaceRegex').classList.contains('on'),
+        })
+    } catch (e) {
+        if (!signal.aborted) $('count').textContent = e instanceof Error ? e.message : String(e)
+        return
+    }
     if (signal.aborted) return
     $('count').textContent =
         result.hits.length +
@@ -639,7 +827,7 @@ async function runSearch() {
             if (d) activate(d)
             else if (hit.item.file) d = await openDisk(hit.item.file)
             else if (notebook.has(hit.item.id)) d = openNote(notebook.get(hit.item.id)!)
-            if (!quick) d?.view.selectRange(hit.at, hit.at + q.length)
+            if (!quick) d?.view.selectRange(hit.at, hit.end)
             else setMode('explore')
         }
         tree.append(b)
@@ -697,11 +885,10 @@ window.addEventListener('keydown', (e) => {
             if (!d || d.note) return
             const n = Number(await ask('Go to line'))
             if (!Number.isInteger(n) || n < 1) return
-            const lines = d.view.value().split('\n')
-            const at = lines.slice(0, Math.min(n, lines.length) - 1).reduce((acc, s) => acc + s.length + 1, 0)
+            const at = d.view.lineIndex().atLine(n)
             d.view.selectRange(at, at)
         }
-    if (key === 'o') action = () => pick(e.shiftKey)
+    if (key === 'o') action = () => (e.altKey ? recent() : pick(e.shiftKey))
     if (key === 'n') action = e.shiftKey ? () => newNote() : newFile
     if (key === 'p') action = () => setMode('quick')
     if (key === 's') action = () => save(active, e.shiftKey)
@@ -715,34 +902,92 @@ window.addEventListener('keydown', (e) => {
         action()
     }
 })
-// Recheck the active file when switching back from another application.
-// Never overwrite a dirty buffer or a file the user edited during the read.
-window.addEventListener('focus', async () => {
-    const d = active
-    if (!d?.file || d.saving) return
+let lastWatch = ''
+function watchWorkspace() {
+    const ids = Array.from(docs.values())
+        .filter((d) => d.file)
+        .map((d) => d.id)
+    for (const id of children.keys()) if (expanded.has(id)) ids.push(id)
+    const next = JSON.stringify(ids)
+    if (next === lastWatch) return
+    lastWatch = next
+    window.parande?.monitor(ids)
+}
+async function inspect(d: Doc) {
+    if (!d.file || d.saving || changing) return
     const revision = d.revision
     try {
         const source = await files.read(d.id)
-        if (source.version === d.source.version || d !== active || d.saving || revision !== d.revision) return
+        if (d.saving || changing || revision !== d.revision || !docs.has(d.id)) return
+        if (source.version === d.source.version) {
+            d.conflict = undefined
+            position()
+            return
+        }
         if (d.dirty) {
-            notify('File changed on disk. Use Save As to keep both versions.')
+            if (!d.conflict) notify(d.name + ' changed on disk. Use Save As to keep both versions.')
+            d.conflict = 'Changed on disk'
+            position()
             return
         }
         const a = d.view.area,
             at = a.selectionStart,
-            top = a.scrollTop
+            end = a.selectionEnd,
+            top = a.scrollTop,
+            left = a.scrollLeft
         d.source = source
         d.base = splitText(source.text)
+        d.conflict = undefined
         a.value = d.base.text
-        a.setSelectionRange(at, at)
+        a.setSelectionRange(at, end)
         a.scrollTop = top
-        d.view.paint()
-        position()
-        notify('Reloaded ' + d.name + ' from disk.')
+        a.scrollLeft = left
+        if (d === active) {
+            d.view.paint()
+            position()
+            locate(0, false)
+            notify('Reloaded ' + d.name + ' from disk.')
+        }
     } catch {
-        notify('Cannot read ' + d.name + '. Save As keeps a separate copy.')
+        if (!d.conflict) notify('Cannot read ' + d.name + '. Save As keeps a copy.')
+        d.conflict = 'File unavailable'
+        position()
     }
+}
+window.parande?.onDisk(async (ids) => {
+    if (changing) return
+    for (const id of ids) {
+        const d = docs.get(id)
+        if (d) await inspect(d)
+    }
+    const dirs = ids.filter((id) => children.has(id))
+    if (dirs.length) await refreshFolders(dirs)
 })
+window.addEventListener('focus', () => {
+    if (active) void inspect(active)
+})
+if (!window.parande) {
+    let checking = false
+    setInterval(async () => {
+        if (document.hidden || checking) return
+        checking = true
+        try {
+            if (active?.file) await inspect(active)
+            for (const [id, items] of children)
+                if (expanded.has(id)) {
+                    const fresh = sorted(await files.list(id))
+                    if (items.length !== fresh.length || items.some((item, i) => item.id !== fresh[i].id)) {
+                        children.set(id, fresh)
+                        renderTree()
+                    }
+                }
+        } catch {
+            /* access may be revoked between picker grants */
+        } finally {
+            checking = false
+        }
+    }, 3000)
+}
 let closing = false
 window.parande?.onClose(async () => {
     if (closing) return

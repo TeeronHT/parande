@@ -16,7 +16,8 @@ app.setPath('userData', root)
 process.env.HOME = root
 process.env.ZDOTDIR = root
 process.env.HISTFILE = path.join(root, 'history')
-fs.writeFileSync(path.join(root, '.zshrc'), '')
+process.env.PS1 = 'ready> '
+fs.writeFileSync(path.join(root, '.zshrc'), 'PROMPT="ready> "')
 dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [work] })
 let finished = false
 function done(error) {
@@ -56,6 +57,19 @@ app.on('browser-window-created', (_, window) => {
             assert.equal(await run('document.querySelector(".rich b").innerText'), 'Local note')
             await run('document.execCommand("undo")')
             assert.equal(await run('document.querySelector(".rich").innerText'), 'Local note')
+            await run('document.execCommand("selectAll");document.execCommand("bold")')
+            await run('window.dispatchEvent(new KeyboardEvent("keydown",{key:"f",ctrlKey:true,altKey:true}))')
+            await click('#regex')
+            await run(
+                'const needle=document.querySelector("#needle");needle.value="([a-z]+)";needle.dispatchEvent(new Event("input"))',
+            )
+            await wait('document.querySelector("#total").textContent==="1 / 2"')
+            await run('document.querySelector("#replacement").value="[$1]"')
+            await click('#all')
+            await wait('document.querySelector(".rich").innerText==="[Local] [note]"')
+            await click('#closeFind')
+            await run('document.execCommand("undo")')
+            assert.equal(await run('document.querySelector(".rich b").innerText'), 'Local note')
             await click('#openFolder')
             await wait('!!document.querySelector(".row.code:not(.open)")')
             await click('.row.code:not(.open)')
@@ -82,6 +96,17 @@ app.on('browser-window-created', (_, window) => {
             await click('#toggleTerm')
             assert.equal(await run('document.querySelectorAll("#shells option").length'), 1)
             assert.equal(await run('document.querySelector("textarea").value.startsWith("// ")'), true)
+            if (process.platform !== 'win32') {
+                fs.writeFileSync(path.join(work, 'extra note.md'), 'Open command fixture')
+                await wait('document.querySelector("#screen").innerText.includes("ready>")')
+                await run(
+                    'window.parande.input(document.querySelector("#shells").value, "open \\"extra note.md\\" hello.ts\\r")',
+                )
+                await wait('document.querySelectorAll("textarea").length===2')
+                await wait('document.activeElement===area')
+                assert.equal(await run('document.querySelectorAll("textarea")[1].value'), 'Open command fixture')
+                assert.equal(fs.readFileSync(source, 'utf8'), '\ufeff// ' + original.slice(1))
+            }
             done()
         } catch (error) {
             done(error)

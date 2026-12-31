@@ -21,10 +21,22 @@ The browser uses a writable file stream when supported. Both implementations acc
 
 Notes and recovery drafts are separate IndexedDB stores. The code tracks unsaved file content independently of the disk revision. Recovery never replaces a source file. On focus the active file is checked for external changes. Clean documents can reload. A dirty document remains in memory.
 
+A desktop poll checks up to 256 open files and expanded folders every second. The browser checks its active file and expanded folders about every three seconds while visible. Notifications are advisory. Save rechecks the bytes and file identity before replacement. Moves across devices can fail. A failed recursive copy may leave an incomplete destination. External changes during a filesystem operation remain possible.
+
+A notebook save compares versions and writes in the same IndexedDB transaction. The record queue keeps successive edits from one tab in order. Conflicting document edits get separate IDs. Export reads committed records. Import validates the hierarchy and filters formatting before writing the batch in one transaction.
+
+Regular expressions run in a worker with an 850 ms timeout per scan. The editor uses a sparse line index. Above 20,000 lines or 512 Ki UTF-16 units it displays the native text area with a window of line numbers. Wrapping applies up to 150,000 units and 4,000 lines. Syntax rendering stops after 40,000 colored tokens.
+
 ## Terminal
 
 Only a desktop action starts a shell. Startup uses the working directory argument without constructing a command line from workspace contents. Terminal bytes do not enter the note or file editor. OSC and DCS content is ignored. Paste rejects control sequences and asks about tabs or multiple lines. Hiding the terminal preserves the live process. The application never restores shell processes or stores terminal transcripts.
 
+The host creates a private request directory for each app run. The Unix terminal prepends it to PATH and PowerShell defines a local open command. Helpers publish a complete NUL-delimited request with the current directory and arguments by renaming a temporary file. The host validates each path using the same checks as Open File. Processes running as the same user can issue these requests. Opening a file never runs it. Terminal output cannot issue requests through escape sequences.
+
+The host pauses a PTY with 256 Ki UTF-16 units of unacknowledged output and resumes it below 64 Ki. The preload acknowledges chunks after the terminal parser consumes them. The renderer caches rows that have scrolled off the live grid.
+
 ## Tests
 
 npm test builds the project and runs logic, filesystem, search, RTF and PTY tests. npm run test:ui uses a temporary desktop profile and disposable files. It exercises rich-text undo, a file save, editor isolation, the panel height cap and shell visibility. Use an isolated account or VM for security-sensitive tests.
+
+On Unix with Vim, less and awk installed, run `PARANDE_PTY_TEST=1 npm test` to exercise full-screen programs, job control and a 25,000-line output burst. The desktop smoke test also checks regex replacement and opening multiple files from a local Unix terminal.

@@ -1,13 +1,17 @@
-import { open, realpath, lstat, readdir, rename, unlink, mkdir } from 'node:fs/promises'
+import { open, realpath, lstat, readdir, rename, unlink, mkdir, link, copyFile } from 'node:fs/promises'
 import { constants as flags } from 'node:fs'
-import { basename, dirname, join, resolve, relative, sep } from 'node:path'
+import { basename, dirname, join, resolve, relative, isAbsolute, sep } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { checkText, decode, filename, limit, type Entry } from '../../core/types.js'
+import { checkText, decode, filename, limit, type Entry, type Change, type Changed } from '../../core/types.js'
 
 const digest = (raw: Uint8Array) => createHash('sha256').update(raw).digest('hex')
 const conflict = 'This file changed on disk. Save a copy to keep both versions.'
 const key = (path: string) => (process.platform === 'win32' ? path.toLowerCase() : path)
 
+function inside(root: string, path: string) {
+    const rel = relative(key(root), key(path))
+    return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel))
+}
 // Only the main process can grant paths. The renderer gets opaque capabilities.
 export class Disk {
     private granted = new Map<string, Entry>()
@@ -18,7 +22,7 @@ export class Disk {
         if (key(actual) !== key(resolve(path))) throw Error('A path changed or contains a symbolic link.')
         for (const base of this.excluded) {
             const rel = relative(base, actual)
-            if (!rel || (!rel.startsWith('..' + sep) && rel !== '..' && !rel.includes(':')))
+            if (!rel || (!rel.startsWith('..' + sep) && rel !== '..' && !isAbsolute(rel)))
                 throw Error('Private application directory.')
         }
         const info = await lstat(path)
@@ -86,9 +90,77 @@ export class Disk {
             await file.close()
         }
     }
+    private changing = false
+    async change(request: Change, trash: (path: string) => Promise<void>): Promise<Changed> {
+        if (this.changing || this.writing.size) throw Error('Wait for pending filesystem operations.')
+        this.changing = true
+        try {
+            const src = await this.access(request.id)
+            const parent = dirname(src.path)
+            if (parent === src.path || (src.folder && !src.parent))
+                throw Error('Open the containing folder to manage this folder.')
+            if (this.excluded.some((dir) => inside(src.path, dir)))
+                throw Error('This folder contains private application data.')
+            const affected = Array.from(this.granted.values()).filter((e) => inside(src.path, e.path))
+            if (request.kind === 'trash') {
+                await trash(src.path)
+                for (const e of affected) {
+                    this.granted.delete(e.id)
+                    this.known.delete(key(e.path))
+                }
+                return { updates: [], removed: affected.map((e) => e.id) }
+            }
+            if (!['duplicate', 'move', 'rename'].includes(request.kind)) throw Error('Unknown operation.')
+            const dir = request.kind === 'move' ? await this.access(request.destination!, true) : undefined
+            const dest = join(dir?.path ?? parent, filename(request.kind === 'move' ? src.name : request.name!))
+            if (inside(src.path, dest)) throw Error('Choose a different folder outside the source.')
+            if (affected.some((e) => this.writing.has(e.id))) throw Error('Finish saving first.')
+            const existing = await lstat(dest).catch((e) => {
+                if (e.code === 'ENOENT') return undefined
+                throw e
+            })
+            if (existing) throw Error('Destination already exists.')
+            if (request.kind === 'duplicate') {
+                // Exclusive creates prevent a copy from merging with an existing tree.
+                const copy = async (from: string, to: string) => {
+                    const s = await this.check(from)
+                    if (s.isFile()) return copyFile(from, to, flags.COPYFILE_EXCL)
+                    await mkdir(to, { mode: s.mode & 0o777 })
+                    for (const name of await readdir(from)) await copy(join(from, name), join(to, name))
+                }
+                await copy(src.path, dest)
+                return { updates: [], removed: [], created: await this.grant(dest, src.parent) }
+            }
+            if (!src.folder) {
+                // link fails atomically if a competing writer has already created the target.
+                await link(src.path, dest)
+                try {
+                    await unlink(src.path)
+                } catch {
+                    throw Error('Original kept. Check both paths before retrying.')
+                }
+            } else await rename(src.path, dest)
+            const updates = affected.map((e) => {
+                const path = join(dest, relative(src.path, e.path))
+                const updated = {
+                    ...e,
+                    path,
+                    name: basename(path),
+                    parent: e.id === src.id ? (dir?.id ?? src.parent) : e.parent,
+                }
+                this.known.delete(key(e.path))
+                this.known.set(key(path), e.id)
+                this.granted.set(e.id, updated)
+                return updated
+            })
+            return { updates, removed: [] }
+        } finally {
+            this.changing = false
+        }
+    }
     private writing = new Set<string>()
     async write(id: string, text: string, version: string) {
-        if (this.writing.has(id)) throw Error('Already saving.')
+        if (this.changing || this.writing.has(id)) throw Error('Already saving.')
         this.writing.add(id)
         try {
             checkText(text)
@@ -110,6 +182,14 @@ export class Disk {
                     await handle.close()
                 }
                 if ((await this.read(id)).version !== version) throw Error(conflict)
+                const current = await this.check(path)
+                if (
+                    current.dev !== stat.dev ||
+                    current.ino !== stat.ino ||
+                    current.ctimeMs !== stat.ctimeMs ||
+                    current.nlink !== 1
+                )
+                    throw Error(conflict)
                 await rename(temp, path)
             } finally {
                 await unlink(temp).catch(() => {})
@@ -120,6 +200,7 @@ export class Disk {
         }
     }
     async create(id: string, name: string, folder: boolean) {
+        if (this.changing) throw Error('Wait for the move to finish.')
         const root = await this.access(id, true)
         const path = join(root.path, filename(name))
         if (folder) await mkdir(path)
@@ -128,6 +209,10 @@ export class Disk {
     }
     async newFile(path: string, text: string) {
         checkText(text)
+        const parent = await realpath(dirname(path))
+        if (!(await this.check(parent)).isDirectory()) throw Error('Choose a folder.')
+        path = join(parent, filename(basename(path)))
+        if (this.excluded.some((dir) => inside(dir, path))) throw Error('Private application directory.')
         const handle = await open(path, 'wx', 0o600)
         try {
             await handle.writeFile(text)

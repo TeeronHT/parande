@@ -777,3 +777,55 @@ dialog button {
         z-index: 5;
     }
 }
+.row:focus-visible,
+.row.drop {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+    background: var(--active);
+}
+.choices {
+    width: min(500px, 92vw);
+    max-height: 75vh;
+    overflow: auto;
+}
+.choices button {
+    display: block;
+    width: 100%;
+    padding: 6px;
+    text-align: left;
+    overflow-wrap: anywhere;
+    color: var(--fg);
+}
+#menu {
+    max-height: 90vh;
+    overflow: auto;
+}
+#sidebar .bar {
+    padding-left: 10px;
+}
+#sidebar .bar button {
+    width: 22px;
+}
+#searchBox {
+    position: relative;
+}
+#workspaceRegex {
+    position: absolute;
+    right: 14px;
+    top: 13px;
+    padding: 2px 5px;
+}
+#workspaceRegex.on {
+    background: var(--active);
+    color: var(--accent);
+}
+#query {
+    padding-right: 30px;
+}
+#find {
+    width: min(465px, 96%);
+}
+.code.large .source textarea {
+    color: var(--fg);
+    -webkit-text-fill-color: currentColor;
+}

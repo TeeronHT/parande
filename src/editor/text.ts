@@ -98,10 +98,11 @@ export function highlight(value: string, lang: string) {
     if (lang === 'Plain Text' || value.length > 512 * 1024) return escape(value)
     let re =
         comment(lang) === '#'
-            ? /#[^\n]*|"""[\s\S]*?(?:"""|$)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\b(?:0x[\da-fA-F]+|\d+\.?\d*)\b|[a-zA-Z_]\w*/g
-            : /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|<!--[\s\S]*?(?:-->|$)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\x60(?:\\.|[^\x60\\])*\x60|\b(?:0x[\da-fA-F]+|\d+\.?\d*)\b|[a-zA-Z_]\w*/g
+            ? /#[^\n]*|'''[\s\S]*?(?:'''|$)|"""[\s\S]*?(?:"""|$)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\b(?:0x[\da-fA-F]+|\d+\.?\d*)\b|[a-zA-Z_]\w*/g
+            : /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"""[\s\S]*?(?:"""|$)|<!--[\s\S]*?(?:-->|$)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\x60(?:\\.|[^\x60\\])*\x60|\b(?:0x[\da-fA-F]+|\d+\.?\d*)\b|[a-zA-Z_]\w*/g
     if (lang === 'Markdown')
-        re = /^#{1,6} .*$|^\s*>.*$|\x60[^\x60\n]*\x60|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^\n)]+\)/gm
+        re =
+            /^ {0,3}(\x60{3}|~{3})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[ \t]*$|(?![\s\S]))|^#{1,6} .*$|^[ \t]*>.*$|\x60[^\x60\n]*\x60|\*\*[^*\n]+\*\*|\[[^\[\]\n]+\]\([^\n)]+\)/gm
     let html = '',
         pos = 0,
         tokens = 0
@@ -132,4 +133,41 @@ export function highlight(value: string, lang: string) {
         pos = at + t.length
     }
     return html + escape(value.slice(pos))
+}
+
+// A checkpoint every 256 lines avoids allocating one string for every row
+// whenever the caret moves through a large buffer.
+export function indexLines(text: string) {
+    const starts = [0]
+    let count = 1,
+        offset = 0
+    while ((offset = text.indexOf('\n', offset) + 1) > 0) {
+        if (count % 256 === 0) starts.push(offset)
+        count++
+    }
+    const atLine = (n: number) => {
+        const line = Math.max(0, Math.min(count - 1, n - 1))
+        let at = starts[Math.floor(line / 256)]
+        for (let i = 0; i < line % 256; i++) at = text.indexOf('\n', at) + 1
+        return at
+    }
+    const position = (at: number) => {
+        let lo = 0,
+            hi = starts.length
+        while (lo + 1 < hi) {
+            const mid = Math.floor((lo + hi) / 2)
+            if (starts[mid] <= at) lo = mid
+            else hi = mid
+        }
+        let line = lo * 256 + 1,
+            from = starts[lo]
+        while (from < at) {
+            const next = text.indexOf('\n', from)
+            if (next < 0 || next >= at) break
+            from = next + 1
+            line++
+        }
+        return { line, column: at - from + 1 }
+    }
+    return { count, atLine, position }
 }

@@ -1,5 +1,5 @@
 import { el, input, select } from '../interface/dom.js'
-import { highlight, language, comment, escape } from './text.js'
+import { highlight, language, comment, escape, indexLines } from './text.js'
 import { safeNote } from '../notebook/store.js'
 export function insert(text: string) {
     if (!document.execCommand('insertText', false, text) && !text) document.execCommand('delete')
@@ -12,7 +12,7 @@ export function view(
     position: () => void,
 ) {
     const rich = html !== undefined
-    const lang = language(name)
+    let lang = language(name)
     const root = el('div', rich ? 'rich' : 'code')
     const gutter = el('div', 'gutter'),
         source = el('div', 'source'),
@@ -115,20 +115,52 @@ export function view(
             }
         }
     }
+    let indexed = area.value,
+        index = indexLines(indexed),
+        large = false
+    const windowRows = el('div')
+    pre.setAttribute('aria-hidden', 'true')
+    gutter.setAttribute('aria-hidden', 'true')
+    function lineIndex() {
+        if (indexed !== area.value) index = indexLines((indexed = area.value))
+        return index
+    }
     function sync() {
+        if (large) {
+            if (gutter.hidden) return
+            const height = parseFloat(getComputedStyle(area).lineHeight)
+            if (!height) return
+            const start = Math.floor(area.scrollTop / height)
+            const end = Math.min(index.count, start + Math.ceil(area.clientHeight / height) + 2)
+            windowRows.textContent = Array.from({ length: end - start }, (_, i) => i + start + 1).join('\n')
+            windowRows.style.transform = 'translateY(' + (start * height - area.scrollTop) + 'px)'
+            return
+        }
         gutter.scrollTop = area.scrollTop
         pre.scrollTop = area.scrollTop
         pre.scrollLeft = area.scrollLeft
     }
     function paint() {
         if (rich) return
-        const wrap = input('wrap').checked && area.value.length <= 150000
+        const { count } = lineIndex()
+        large = count > 20000 || indexed.length > 512 * 1024
+        const wrap = input('wrap').checked && indexed.length <= 150000 && count <= 4000
+        root.classList.toggle('large', large)
+        pre.hidden = large
+        gutter.hidden = !input('numbers').checked
+        gutter.style.width = 'calc(' + Math.max(3, String(count).length) + 'ch + 24px)'
+        if (large) {
+            root.classList.remove('wrap')
+            pre.textContent = ''
+            gutter.replaceChildren(windowRows)
+            gutter.scrollTop = 0
+            sync()
+            return
+        }
         root.classList.toggle('wrap', wrap)
         const t = area.value
         pre.innerHTML = (input('colors').checked ? highlight(t, lang) : escape(t)) + '\n'
-        gutter.hidden = !input('numbers').checked
         const lines = t.split('\n')
-        gutter.style.width = 'calc(' + Math.max(3, String(lines.length).length) + 'ch + 24px)'
         if (!gutter.hidden) {
             if (wrap && area.clientWidth) {
                 const measure = el('div')
@@ -136,11 +168,12 @@ export function view(
                     'position:absolute;visibility:hidden;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:var(--tab);width:' +
                     (area.clientWidth - 14) +
                     'px'
+                const samples = lines.map((line) => el('div', '', line || ' '))
+                measure.append(...samples)
                 root.append(measure)
-                const rows = lines.map((line, i) => {
-                    measure.textContent = line || ' '
+                const rows = samples.map((sample, i) => {
                     const n = el('div', '', String(i + 1))
-                    n.style.height = measure.getBoundingClientRect().height + 'px'
+                    n.style.height = sample.getBoundingClientRect().height + 'px'
                     return n
                 })
                 gutter.replaceChildren(...rows)
@@ -155,10 +188,10 @@ export function view(
         target.focus()
         if (!rich) {
             area.setSelectionRange(a, b)
-            const line = area.value.slice(0, a).split('\n').length - 1
+            const line = lineIndex().position(a).line - 1
             const height = parseFloat(getComputedStyle(area).lineHeight)
             const top =
-                gutter.children[line] instanceof HTMLElement
+                !large && !gutter.hidden && gutter.children[line] instanceof HTMLElement
                     ? (gutter.children[line] as HTMLElement).offsetTop
                     : line * height
             if (top < area.scrollTop || top + height > area.scrollTop + area.clientHeight)
@@ -194,5 +227,21 @@ export function view(
             }
         }
     }
-    return { root, target, value, area, paint, lang, selectRange, focus: () => target.focus() }
+    return {
+        root,
+        target,
+        value,
+        area,
+        paint,
+        lineIndex,
+        get lang() {
+            return lang
+        },
+        rename(name: string) {
+            lang = language(name)
+            paint()
+        },
+        selectRange,
+        focus: () => target.focus(),
+    }
 }

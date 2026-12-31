@@ -1,5 +1,6 @@
 import {
     app,
+    shell,
     BrowserWindow,
     dialog,
     ipcMain,
@@ -11,6 +12,8 @@ import {
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { homedir } from 'node:os'
+import { Launcher } from './launcher.js'
+import { Monitor, Recent } from './monitor.js'
 import { Disk } from './files.js'
 import { Shells } from './shell.js'
 import { readFile, writeFile, rename } from 'node:fs/promises'
@@ -39,9 +42,29 @@ else
             },
         })
         const wc = win.webContents
-        const shells = new Shells((id, data, exit) => {
-            if (!wc.isDestroyed()) wc.send('output', id, data, exit)
+        const launcher = new Launcher(async (paths) => {
+            const entries = [],
+                errors = []
+            for (const path of paths) {
+                try {
+                    entries.push(await disk.grant(path))
+                } catch {
+                    errors.push(path)
+                }
+            }
+            if (!wc.isDestroyed()) wc.send('openPaths', entries, errors)
         })
+        const monitor = new Monitor(disk, (ids) => {
+            if (!wc.isDestroyed()) wc.send('disk', ids)
+        })
+        const recent = new Recent(disk, join(root, 'recent.json'))
+        const shells = new Shells(
+            (id, data, exit) => {
+                if (!wc.isDestroyed()) wc.send('output', id, data, exit)
+            },
+            launcher,
+            true,
+        )
         session.defaultSession.setPermissionRequestHandler((_wc, _p, respond) => respond(false))
         wc.setWindowOpenHandler(() => ({ action: 'deny' }))
         wc.on('will-navigate', (event) => event.preventDefault())
@@ -116,12 +139,35 @@ else
                 return empty
             }
         })
+        ipcMain.on('monitor', (e, ids) => {
+            if (trusted(e)) monitor.subscribe(ids)
+        })
+        handle('recent', (action, id) => recent.run(action, id))
+        handle('change', async (request) => {
+            const item = await disk.access(request.id)
+            if (request.kind === 'trash') {
+                const answer = await dialog.showMessageBox(win, {
+                    type: 'warning',
+                    message: 'Move ' + item.name + ' to Trash?',
+                    detail: item.path,
+                    buttons: ['Cancel', 'Move to Trash'],
+                    cancelId: 0,
+                    defaultId: 0,
+                })
+                if (answer.response !== 1) return { updates: [], removed: [] }
+            }
+            const result = await disk.change(request, (path) => shell.trashItem(path))
+            return result
+        })
         handle('list', disk.list.bind(disk))
         handle('read', disk.read.bind(disk))
         handle('write', disk.write.bind(disk))
         handle('create', disk.create.bind(disk))
         handle('start', async (id, cols, rows) => shells.start(id ? await disk.cwd(id) : homedir(), cols, rows))
         let approved = false
+        ipcMain.on('received', (e, id, n) => {
+            if (trusted(e)) shells.received(id, n)
+        })
         ipcMain.on('input', (e, id, data) => {
             if (trusted(e)) shells.input(id, data)
         })
@@ -149,6 +195,8 @@ else
         wc.on('render-process-gone', () => shells.close())
         win.on('closed', () => {
             shells.close()
+            monitor.close()
+            launcher.close()
             app.quit()
         })
         app.on('second-instance', () => {

@@ -12,6 +12,8 @@ export function terminal(cwd: () => string | undefined, focus: () => void) {
         number = 0,
         starting = false
     const pending = new Map<string, Array<[string, number?]>>()
+    // Scrollback is immutable once a row leaves the live screen.
+    const historyRows = new WeakMap<Screen['lines'][number], HTMLElement>()
     function render() {
         paint = 0
         if (!current || panel.hidden) return
@@ -22,7 +24,14 @@ export function terminal(cwd: () => string | undefined, focus: () => void) {
         const lines = grid.alternate ? grid.lines : grid.history.concat(grid.lines)
         const cursorRow = lines.length - grid.rows + grid.y
         for (let y = 0; y < lines.length; y++) {
+            const history = y < lines.length - grid.rows
+            const cached = history && historyRows.get(lines[y])
+            if (cached) {
+                frag.append(cached)
+                continue
+            }
             const row = el('div')
+            if (history) historyRows.set(lines[y], row)
             let run = '',
                 prev,
                 prevCursor = false
@@ -160,8 +169,12 @@ export function terminal(cwd: () => string | undefined, focus: () => void) {
     new ResizeObserver(fit).observe(area)
     area.onkeydown = (e) => {
         if (!current || e.metaKey || (e.code === 'Backquote' && e.ctrlKey)) return
-        if (e.ctrlKey && ((e.key === 'c' && !window.getSelection()?.isCollapsed) || e.key === 'v')) return
-        const data = keyData(e.key, e.ctrlKey, e.shiftKey, current.grid.application)
+        if (
+            e.ctrlKey &&
+            ((e.key.toLowerCase() === 'c' && !window.getSelection()?.isCollapsed) || e.key.toLowerCase() === 'v')
+        )
+            return
+        const data = keyData(e.key, e.ctrlKey, e.shiftKey, current.grid.application, e.altKey)
         if (data) {
             e.preventDefault()
             e.stopPropagation()

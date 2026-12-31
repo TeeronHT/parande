@@ -107,10 +107,16 @@ export class Screen {
         this.wrap = false
     }
     private put(ch: string) {
-        if (/\p{Mark}|\u200d/u.test(ch)) {
-            const i = this.wrap ? this.x : this.x - 1
-            const c = this.lines[this.y][i]
-            if (c && c.text.length < 32) this.lines[this.y][i] = { ...c, text: c.text + ch }
+        const row = this.lines[this.y]
+        let i = this.wrap ? this.x : this.x - 1
+        if (row[i]?.text === '') i--
+        const previous = row[i]
+        if (
+            /[\p{Mark}\p{Emoji_Modifier}\u200d]/u.test(ch) ||
+            previous?.text.endsWith('\u200d') ||
+            (/\p{Regional_Indicator}/u.test(ch) && /^\p{Regional_Indicator}$/u.test(previous?.text ?? ''))
+        ) {
+            if (previous && previous.text.length < 32) row[i] = { ...previous, text: previous.text + ch }
             return
         }
         const wide = /[\u2e80-\ua4cf\uac00-\ud7a3\uff01-\uff60]|\p{Emoji_Presentation}/u.test(ch)
@@ -118,7 +124,11 @@ export class Screen {
             this.x = 0
             this.feed()
         }
-        this.lines[this.y][this.x] = this.cell(ch)
+        const line = this.lines[this.y]
+        if (this.x && line[this.x].text === '') line[this.x - 1] = this.cell()
+        const after = this.x + (wide ? 2 : 1)
+        if (line[after]?.text === '') line[after] = this.cell()
+        line[this.x] = this.cell(ch)
         if (wide) this.lines[this.y][++this.x] = this.cell('')
         if (this.x === this.cols - 1) this.wrap = true
         else this.x++
@@ -325,7 +335,7 @@ export class Screen {
         }
     }
 }
-export function keyData(key: string, ctrl: boolean, shift: boolean, application: boolean) {
+export function keyData(key: string, ctrl: boolean, shift: boolean, application: boolean, alt = false) {
     const arrows: Record<string, string> = {
         ArrowLeft: 'D',
         ArrowRight: 'C',
@@ -336,6 +346,13 @@ export function keyData(key: string, ctrl: boolean, shift: boolean, application:
     }
     if (ctrl && key.length === 1 && /^[a-z@\[\\\]^_ ]$/i.test(key))
         return String.fromCharCode(key.toUpperCase().charCodeAt(0) & 31)
+    const modifier = 1 + Number(shift) + 2 * Number(alt) + 4 * Number(ctrl)
+    if (Object.hasOwn(arrows, key) && modifier > 1) return '\x1b[1;' + modifier + arrows[key]
+    if (/^F([1-9]|1[0-2])$/.test(key)) {
+        const n = Number(key.slice(1))
+        if (n <= 4) return (modifier === 1 ? '\x1bO' : '\x1b[1;' + modifier) + 'PQRS'[n - 1]
+        return '\x1b[' + [15, 17, 18, 19, 20, 21, 23, 24][n - 5] + (modifier === 1 ? '' : ';' + modifier) + '~'
+    }
     if (Object.hasOwn(arrows, key)) return (application ? '\x1bO' : '\x1b[') + arrows[key]
     const keys: Record<string, string> = {
         Enter: '\r',

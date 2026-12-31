@@ -8,7 +8,19 @@ export interface Files {
     create(parent: string, name: string, folder: boolean): Promise<Entry>
     saveAs(name: string, text: string): Promise<Entry | undefined>
 }
+export type Change = {
+    kind: 'rename' | 'move' | 'duplicate' | 'trash'
+    id: string
+    name?: string
+    destination?: string
+}
+export type Changed = { updates: Entry[]; removed: string[]; created?: Entry }
 export interface Bridge extends Files {
+    change(request: Change): Promise<Changed>
+    recent(action: 'add' | 'list' | 'clear', id?: string): Promise<Entry[]>
+    onOpen(fn: (entries: Entry[], errors: string[]) => void): void
+    monitor(ids: string[]): void
+    onDisk(fn: (ids: string[]) => void): void
     start(id: string | undefined, cols: number, rows: number): Promise<{ id: string; shell: string }>
     input(id: string, data: string): void
     resize(id: string, cols: number, rows: number): void
@@ -41,7 +53,16 @@ export function decode(bytes: Uint8Array) {
     return text
 }
 export function filename(name: string) {
-    if (!name || name === '.' || name === '..' || /[\\/\0-\x1f:*?"<>|]/.test(name) || /[. ]$/.test(name))
+    if (
+        typeof name !== 'string' ||
+        !name ||
+        /^\.git$/i.test(name) ||
+        /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(name) ||
+        name === '.' ||
+        name === '..' ||
+        /[\\/\0-\x1f:*?"<>|]/.test(name) ||
+        /[. ]$/.test(name)
+    )
         throw Error('Invalid name.')
     return name
 }

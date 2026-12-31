@@ -1,25 +1,53 @@
 import { $, input, notify } from './dom.js'
-import { matches } from '../editor/text.js'
+import { Matcher, type Match } from '../workspace/pattern.js'
 import { insert, type view } from '../editor/view.js'
+import { plan, replaceRich } from '../editor/replace.js'
 
 export function documentFind(current: () => { view: ReturnType<typeof view>; note?: unknown } | undefined) {
-    let hits: number[] = [],
-        index = -1
     const needle = input('needle')
+    let hits: Match[] = [],
+        index = -1,
+        queryText = '',
+        controller: AbortController | undefined
+    const on = (id: string) => $(id).classList.contains('on')
+    function display(reveal: boolean) {
+        const hit = hits[index]
+        $('total').textContent = hit ? index + 1 + ' / ' + (hits.length === 3001 ? '3000+' : hits.length) : '0 / 0'
+        if (reveal && hit) current()?.view.selectRange(hit.at, hit.end)
+    }
     function locate(step: number, reveal = true) {
-        const active = current()
-        if (!active || $('find').hidden) return
-        hits = matches(
-            active.view.value(),
-            needle.value,
-            $('case').classList.contains('on'),
-            $('word').classList.contains('on'),
-        )
-        index = hits.length ? (Math.max(0, index) + step + hits.length) % hits.length : -1
-        $('total').textContent = hits.length ? index + 1 + ' / ' + hits.length : '0 / 0'
-        if (reveal && hits.length) {
-            const start = hits[index]
-            active.view.selectRange(start, start + needle.value.length)
+        if ($('find').hidden) return
+        if (!reveal) {
+            void scan(false, false)
+            return
+        }
+        index = hits.length ? (index + step + hits.length) % hits.length : -1
+        display(true)
+    }
+    async function scan(reveal = true, reset = true) {
+        controller?.abort()
+        const doc = current()
+        if (!doc || $('find').hidden) return
+        controller = new AbortController()
+        const signal = controller.signal
+        const matcher = new Matcher({ regex: on('regex'), exact: on('case'), whole: on('word') }, signal)
+        const text = doc.view.value()
+        const focused = document.activeElement === needle
+        hits = []
+        $('total').title = ''
+        try {
+            const result = await matcher.scan(text, needle.value)
+            if (signal.aborted || current() !== doc || $('find').hidden) return
+            hits = result
+            queryText = text
+            index = hits.length ? (reset ? 0 : Math.max(0, Math.min(index, hits.length - 1))) : -1
+            display(reveal)
+            if (focused && reveal) needle.focus()
+        } catch (e) {
+            $('total').textContent = 'Error'
+            $('total').title = e instanceof Error ? e.message : String(e)
+        } finally {
+            matcher.close()
         }
     }
     function find(replace = false) {
@@ -30,20 +58,16 @@ export function documentFind(current: () => { view: ReturnType<typeof view>; not
         const a = active.view.area
         const val = active.note ? getSelection()?.toString() : a.value.slice(a.selectionStart, a.selectionEnd)
         if (val && val.length < 120 && !val.includes('\n')) needle.value = val
-        index = -1
-        locate(0, false)
+        void scan(false)
         needle.focus()
         needle.select()
     }
     function dismiss() {
+        controller?.abort()
         $('find').hidden = true
         current()?.view.focus()
     }
-    needle.oninput = () => {
-        index = 0
-        locate(0)
-        needle.focus()
-    }
+    needle.oninput = () => void scan()
     needle.onkeydown = (e) => {
         if (e.key === 'Enter') {
             e.preventDefault()
@@ -54,51 +78,42 @@ export function documentFind(current: () => { view: ReturnType<typeof view>; not
     $('next').onclick = () => locate(1)
     $('closeFind').onclick = dismiss
     $('expand').onclick = () => ($('replaceRow').hidden = !$('replaceRow').hidden)
-    for (const id of ['case', 'word'])
+    for (const id of ['case', 'word', 'regex'])
         $(id).onclick = () => {
-            $(id).classList.toggle('on')
-            index = 0
-            locate(0)
+            $(id).setAttribute('aria-pressed', String($(id).classList.toggle('on')))
+            void scan()
         }
     function replaceAll(all: boolean) {
         const d = current()
         if (!d || !hits.length || index < 0) return
-        const found = all ? hits.slice() : [hits[index]],
-            len = needle.value.length,
-            r = input('replacement').value
-        if (
-            all &&
-            (hits.length >= 3000 || d.view.value().length + (r.length - len) * hits.length > 8 * 1024 * 1024)
-        ) {
-            notify('Narrow the search before replacing this many matches.')
+        if (queryText !== d.view.value()) {
+            void scan()
             return
         }
-        if (all && !d.note) {
-            const text = d.view.value()
-            let next = '',
-                prev = 0
-            for (const at of found) {
-                next += text.slice(prev, at) + r
-                prev = at + len
-            }
-            d.view.selectRange(0, text.length)
-            insert(next + text.slice(prev))
-        } else
-            for (const at of found.reverse()) {
-                d.view.selectRange(at, at + len)
-                if (d.note && getSelection()?.toString().toLowerCase() !== needle.value.toLowerCase()) {
-                    notify('Could not select this formatted match.')
-                    break
+        try {
+            const edits = plan(queryText, all ? hits : [hits[index]], input('replacement').value)
+            if (d.note) replaceRich(d.view.root, queryText, edits)
+            else {
+                const first = edits[0].at,
+                    last = edits.at(-1)!.end
+                let next = '',
+                    pos = first
+                for (const edit of edits) {
+                    next += queryText.slice(pos, edit.at) + edit.replacement
+                    pos = edit.end
                 }
-                insert(r)
+                d.view.selectRange(first, last)
+                insert(next)
             }
-        locate(0)
+            void scan(false, false)
+        } catch (e) {
+            notify(e)
+        }
     }
     $('one').onclick = () => replaceAll(false)
     $('all').onclick = () => replaceAll(true)
     input('replacement').onkeydown = (e) => {
         if (e.key === 'Enter') replaceAll(false)
     }
-
     return { locate, find, dismiss }
 }

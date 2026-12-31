@@ -11,8 +11,23 @@ const api: Bridge = {
     input: (id, text) => ipcRenderer.send('input', id, text),
     stop: (id) => ipcRenderer.send('stop', id),
     resize: (id, cols, rows) => ipcRenderer.send('resize', id, cols, rows),
+    onOpen: (fn) => {
+        ipcRenderer.on('openPaths', (_, entries, errors) => fn(entries, errors))
+    },
+    monitor: (ids) => ipcRenderer.send('monitor', ids),
+    onDisk: (fn) => {
+        ipcRenderer.on('disk', (_, ids) => fn(ids))
+    },
+    recent: (action, id) => ipcRenderer.invoke('recent', action, id),
+    change: (request) => ipcRenderer.invoke('change', request),
     onOutput: (fn) => {
-        ipcRenderer.on('output', (_, id, text, exit) => fn(id, text, exit))
+        ipcRenderer.on('output', (_, id, text, exit) => {
+            try {
+                fn(id, text, exit)
+            } finally {
+                if (text.length) ipcRenderer.send('received', id, text.length)
+            }
+        })
     },
     remember: (roots, tabs, active) => ipcRenderer.invoke('remember', roots, tabs, active),
     restore: () => ipcRenderer.invoke('restore'),

@@ -77,6 +77,14 @@ export function menu(event: MouseEvent, items: Record<string, () => unknown>) {
     event.preventDefault()
     event.stopPropagation()
     const m = $('menu')
+    const previous = document.activeElement
+    m.onkeydown = (e) => {
+        if (e.key === 'Escape') {
+            e.stopPropagation()
+            m.hidden = true
+            if (previous instanceof HTMLElement) previous.focus()
+        }
+    }
     m.replaceChildren()
     for (const [name, fn] of Object.entries(items)) {
         const b = el('button', '', name)
@@ -87,6 +95,7 @@ export function menu(event: MouseEvent, items: Record<string, () => unknown>) {
         m.append(b)
     }
     m.hidden = false
+    m.querySelector('button')?.focus({ preventScroll: true })
     m.style.left = Math.min(event.clientX, innerWidth - m.offsetWidth - 6) + 'px'
     m.style.top = Math.min(event.clientY, innerHeight - m.offsetHeight - 6) + 'px'
 }

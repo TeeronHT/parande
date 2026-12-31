@@ -169,3 +169,44 @@ test('RTF import keeps basic styles, Unicode, line breaks and inert markup', () 
     for (const bad of ['not RTF', '{\\rtf1 damaged', '{\\rtf1{\\pict data}}'])
         assert.throws(() => importRTF(Buffer.from(bad)))
 })
+
+import { indexLines } from '../src/editor/text.js'
+import { regexScan, substitution } from '../src/workspace/pattern.js'
+test('Sparse line checkpoints agree at newlines, block boundaries and EOF', () => {
+    const sample = '🐦\n\nrow\n'.repeat(9000)
+    const index = indexLines(sample)
+    assert.equal(index.count, 27001)
+    for (const line of [1, 2, 3, 255, 256, 257, 1024, 27001]) {
+        const at = index.atLine(line)
+        assert.deepEqual(index.position(at), { line, column: 1 })
+        if (at) assert.equal(index.position(at - 1).line, line - 1)
+    }
+    assert.equal(index.atLine(50000), sample.length)
+})
+test('Multiline highlighting keeps the source intact', () => {
+    for (const [lang, text] of [
+        ['Markdown', '~~~ts\n# hello\n~~~'],
+        ['Python', "'''let\n# comment\n'''"],
+        ['Swift', '"""\n// hello\n"""'],
+    ])
+        assert.equal(highlight(text, lang), '<span class="str">' + text + '</span>')
+})
+test('Regex matches, captures, whole words, invalid patterns and zero-width bounds', () => {
+    const hits = regexScan('🐦 abc12 ABC13 0abc17', '(abc)(\\d+)', { whole: true }, 10)
+    assert.equal(hits.length, 2)
+    assert.equal(hits[0].at, 3)
+    assert.equal(substitution(hits[1], '$$$2-$1-$&'), '$13-ABC-ABC13')
+    assert.equal(regexScan('a\nb\nc', '^', {}, 2).length, 2)
+    assert.throws(() => regexScan('', '[', {}, 2))
+})
+test('Cocoa-style font tables, Unicode fallback, escaped newlines and metadata', () => {
+    const note = importRTF(
+        Buffer.from(
+            '{\\rtf1\\ansi\\ansicpg1252\\cocoartf2761{\\fonttbl\\f0\\fswiss\\fcharset0 Helvetica;\\f1\\fswiss\\fcharset0 Helvetica-Bold;}' +
+                '{\\colortbl;\\red255\\green255\\blue255;}{\\*\\expandedcolortbl;;}\\pard\\f1\\fs40 Heading\\\n\\f0\\fs32 caf\\u233?\\tab \\ul value\\ulnone}',
+        ),
+    )
+    assert.equal(note.text, 'Heading\ncafé\tvalue')
+    assert.match(note.html, /<b>Heading/)
+    assert.match(note.html, /<u>value<\/u>/)
+})
