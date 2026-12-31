@@ -47,6 +47,18 @@ The desktop waits for the preload to acknowledge each frame. A stalled renderer 
 
 The renderer retains at most 300 frames and 256 observations spanning five minutes, plus the latest process list. It keeps one selected process series. Close clears the history. The personal desktop still has file and shell capabilities. A shared-account test exercises a separate restricted projection on fixtures only. There is no recording database, telemetry service, remote sharing or web endpoint.
 
+## Model registration
+
+The desktop process owns the picker, file handles, fingerprints and registry. The renderer sends an action and an optional registration ID. Paths stay in the desktop process. The registry is capped at 128 models and 1 MiB. A write uses a temporary file, a sync and a rename. On Unix the file is created with mode 0600.
+
+The [GGUF reader](../src/models/gguf.ts) handles little-endian, single-file v2 and v3 models. It checks lengths, alignment, dimensions, block sizes and nonoverlapping extents before hashing. Limits include a 128 MiB directory, 16,384 metadata keys and 32,768 tensors. Split files, unknown encodings and nested arrays are unsupported. Parameter count sums stored tensor elements. The byte count uses each tensor's actual encoding. There is no guarantee that a runtime can load a structurally valid file.
+
+Registration and rescanning stream SHA-256 in chunks of up to 1 MiB. Locate requires the same digest. The visible Models view checks file identity on focus and every five seconds. Ordinary inspection rereads the directory. It does not repeat the full hash. Device, inode, size and modification and change times are inexpensive change indicators. Recheck the contents before any future deployment.
+
+The runtime check uses a separate native confirmation. Cancel is the default. The desktop process directly invokes the selected path with --version and --help, then --list-devices if advertised. Each probe has a six second timeout, a 512 KiB output limit per stream, a minimal environment and a temporary working directory. Each call checks the file identity. Only recognized fields reach the UI. An executable can still access the user's files and network. The digest identifies the selected file and says nothing about the publisher or linked libraries. Checks cannot eliminate a race with someone who can replace the executable at launch. A saved report grants no permission to execute code.
+
+Implementation references include the [GGUF format](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md), [GGML block layouts](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-common.h) and [llama-server options](https://github.com/ggml-org/llama.cpp/tree/master/tools/server).
+
 ## Tests
 
 npm test builds the project and runs logic, filesystem, search, RTF and PTY tests. npm run test:ui uses a temporary desktop profile and disposable files. It exercises rich-text undo, a file save, editor isolation, the panel height cap and shell visibility. Use an isolated account or VM for security-sensitive tests.

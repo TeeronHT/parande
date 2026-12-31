@@ -1,4 +1,6 @@
 import { isPeriod, type Period } from '../../core/machine.js'
+import { Models } from './models.js'
+import { ModelError } from '../../core/models.js'
 import { Sampling } from './sampling.js'
 import {
     app,
@@ -121,6 +123,56 @@ else
         wc.on('destroyed', endSampling)
         wc.on('did-start-loading', endSampling)
         win.on('closed', () => sampling.stop())
+        const models = new Models(root, {
+            async choose(runtime) {
+                const result = await dialog.showOpenDialog(win, {
+                    title: runtime ? 'Choose a trusted llama-server executable' : 'Choose a local GGUF model',
+                    properties: ['openFile', 'noResolveAliases'],
+                    filters: runtime ? [] : [{ name: 'GGUF model', extensions: ['gguf'] }],
+                })
+                return result.canceled ? undefined : result.filePaths[0]
+            },
+            async approve(path, digest) {
+                const { response } = await dialog.showMessageBox(win, {
+                    type: 'warning',
+                    title: 'Runtime approval',
+                    message: 'Run checks on this llama-server executable?',
+                    detail: [
+                        path,
+                        'SHA-256  ' + digest,
+                        'Only approve a binary you trust. These checks execute code with your account permissions. Parande will request version, help and available devices. No model path is supplied.',
+                    ].join('\n\n'),
+                    buttons: ['Cancel', 'Approve checks'],
+                    defaultId: 0,
+                    cancelId: 0,
+                    noLink: true,
+                })
+                return response === 1
+            },
+            progress: (event) => {
+                if (!wc.isDestroyed() && wc.getURL() === page) wc.send('models:progress', event)
+            },
+        })
+        handle('models', async (...args) => {
+            const [action, id] = args
+            if (
+                args.length !== 2 ||
+                typeof action !== 'string' ||
+                (id !== undefined && (typeof id !== 'string' || id.length !== 36))
+            )
+                return { error: 'Invalid model request.' }
+            try {
+                return await models.run(action as import('../../core/models.js').CatalogAction, id)
+            } catch (e) {
+                return { error: e instanceof ModelError ? e.message : 'Model operation failed.' }
+            }
+        })
+        ipcMain.on('models:cancel', (event) => {
+            if (trusted(event)) models.cancel()
+        })
+        wc.on('render-process-gone', () => models.cancel())
+        wc.on('did-start-loading', () => models.cancel())
+        win.on('closed', () => models.cancel())
         handle('pick', async (folder) => {
             const result = await dialog.showOpenDialog(win, {
                 properties: folder ? ['openDirectory'] : ['openFile', 'multiSelections'],

@@ -1,3 +1,4 @@
+import { modelsView } from './models.js'
 import { machineView } from './machines.js'
 import { choose, navigation, beneath, fileActions } from './explorer.js'
 import type { Change } from '../core/types.js'
@@ -47,42 +48,74 @@ const tree = $('tree'),
     tabs = $('tabs')
 buttons()
 const machine = machineView()
-const machineID = 'view:local-machine'
+const models = modelsView(() => {
+    if (mode === 'models') renderTree()
+})
+const machineID = 'view:local-machine',
+    modelsID = 'view:models'
 let lastDoc: Doc | undefined
-$('machines').hidden = !window.parande
-$('machines').onclick = () => {
-    setMode('machines')
-    showMachine()
+$('machines').hidden = $('models').hidden = !window.parande
+$('machines').onclick = () => showMachine()
+$('models').onclick = () => showModels()
+function currentID() {
+    return machine.active ? machineID : models.active ? modelsID : active?.id
 }
-function showMachine(record = true) {
+function showTool(target: 'models' | 'machines', record: boolean) {
+    const current = currentID()
+    if (record && current && current !== (target === 'models' ? modelsID : machineID)) {
+        history.push(current)
+        forward.length = 0
+    }
     if (active) {
         lastDoc = active
-        if (record) {
-            history.push(active.id)
-            forward.length = 0
-        }
         active.view.root.hidden = true
         active = undefined
     }
     $('find').hidden = true
     $('documents').hidden = true
-    machine.show()
+    if (target === 'models') {
+        if (machine.active) machine.hide()
+        models.show()
+    } else {
+        if (models.active) models.hide()
+        machine.show()
+    }
+    setMode(target)
     tabBar()
-    renderTree()
+}
+function showModels(record = true) {
+    showTool('models', record)
+}
+function showMachine(record = true) {
+    showTool('machines', record)
+}
+function closeTool(target: 'models' | 'machines') {
+    const view = target === 'models' ? models : machine
+    const visible = view.active
+    view.close()
+    if (mode === target) setMode('explore')
+    if (!visible) {
+        tabBar()
+        return
+    }
+    const previous = history.at(-1)
+    if (models.opened && (previous === modelsID || !docs.size)) showModels(false)
+    else if (machine.opened && (previous === machineID || !docs.size)) showMachine(false)
+    else {
+        $('documents').hidden = false
+        activate(lastDoc && docs.has(lastDoc.id) ? lastDoc : Array.from(docs.values()).at(-1), false)
+    }
 }
 function closeMachine() {
-    const visible = machine.active
-    machine.close()
-    $('documents').hidden = false
-    if (mode === 'machines') setMode('explore')
-    if (visible) activate(lastDoc && docs.has(lastDoc.id) ? lastDoc : Array.from(docs.values()).at(-1), false)
-    else tabBar()
-    lastDoc = undefined
+    closeTool('machines')
+}
+function closeModels() {
+    closeTool('models')
 }
 const { locate, find, dismiss } = documentFind(() => active)
 const panel = terminal(
     () => selected?.id ?? active?.file?.id ?? roots.find((f) => f.folder)?.id,
-    () => (machine.active ? machine.filter() : active?.view.focus()),
+    () => (machine.active ? machine.filter() : models.active ? models.focus() : active?.view.focus()),
 )
 $('platform').textContent = window.parande ? 'Local' : 'Browser'
 $('toggleTerm').title = $('term').title = window.parande
@@ -118,9 +151,9 @@ drag('sizer', (e) =>
 )
 new ResizeObserver(() => active?.view.paint()).observe($('documents'))
 function position() {
-    if (machine.active) {
+    if (machine.active || models.active) {
         $('status').textContent = 'Read only'
-        $('language').textContent = 'Machines'
+        $('language').textContent = models.active ? 'Models' : 'Machines'
         $('encoding').textContent = $('position').textContent = ''
         return
     }
@@ -192,9 +225,10 @@ function tabBar() {
         tabs.append(t)
     }
     if (machine.opened) tabs.append(machine.tab(() => showMachine(), closeMachine))
-    $('zoomReset').hidden = machine.active
+    if (models.opened) tabs.append(models.tab(() => showModels(), closeModels))
+    $('zoomReset').hidden = machine.active || models.active
     tabs.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-    $('blank').hidden = !!active || machine.active
+    $('blank').hidden = !!active || machine.active || models.active
     $('format').hidden = !active?.note
     $('back').toggleAttribute('disabled', !history.length)
     $('forward').toggleAttribute('disabled', !forward.length)
@@ -204,14 +238,15 @@ tabs.onwheel = (e) => {
     tabs.scrollLeft += e.deltaY
 }
 function activate(d?: Doc, record = true) {
-    if (machine.active) {
+    if (machine.active || models.active) {
         if (record) {
-            history.push(machineID)
+            history.push(machine.active ? machineID : modelsID)
             forward.length = 0
         }
-        machine.hide()
+        if (machine.active) machine.hide()
+        else models.hide()
         $('documents').hidden = false
-        if (mode === 'machines') setMode('explore')
+        if (mode === 'machines' || mode === 'models') setMode('explore')
     }
     if (active && active !== d) {
         active.view.root.hidden = true
@@ -237,15 +272,19 @@ function navigate(back: boolean) {
         to = back ? forward : history
     while (from.length) {
         const id = from.pop()!
-        if (id === machineID && machine.opened && !machine.active) {
-            if (active) to.push(active.id)
-            showMachine(false)
+        const current = currentID()
+        if (
+            (id === machineID && machine.opened && !machine.active) ||
+            (id === modelsID && models.opened && !models.active)
+        ) {
+            if (current) to.push(current)
+            if (id === machineID) showMachine(false)
+            else showModels(false)
             return
         }
         const d = docs.get(id)
         if (d && d !== active) {
-            if (machine.active) to.push(machineID)
-            else if (active) to.push(active.id)
+            if (current) to.push(current)
             activate(d, false)
             return
         }
@@ -477,7 +516,8 @@ async function closeDoc(d: Doc) {
     d.view.root.remove()
     if (active === d) {
         active = undefined
-        if (!docs.size && machine.opened) showMachine(false)
+        if (!docs.size && models.opened) showModels(false)
+        else if (!docs.size && machine.opened) showMachine(false)
         else activate(Array.from(docs.values()).at(-1))
     } else tabBar()
     return true
@@ -756,6 +796,10 @@ function renderTree() {
         )
     watchWorkspace()
     tree.replaceChildren()
+    if (mode === 'models') {
+        models.sidebar(tree)
+        return
+    }
     if (mode === 'machines') {
         const n = row(machine.title, machineID, 'machine', 0, false)
         n.classList.toggle('active', machine.active && machine.resource === 'Overview')
@@ -832,6 +876,7 @@ function setMode(name: string) {
     $('sideTitle').textContent = (
         {
             machines: 'Machines',
+            models: 'Models',
             explore: 'Explorer',
             notes: 'Notes',
             search: 'Search',
@@ -840,9 +885,9 @@ function setMode(name: string) {
         } as Record<string, string>
     )[name]
     for (const id of ['newNote', 'openFile', 'openFolder', 'refresh', 'recent'])
-        $(id).hidden = mode === 'machines' || (id === 'recent' && !window.parande)
+        $(id).hidden = mode === 'machines' || mode === 'models' || (id === 'recent' && !window.parande)
     const finding = mode === 'search' || mode === 'quick'
-    for (const id of ['explore', 'search', 'notes', 'trash', 'machines'])
+    for (const id of ['explore', 'search', 'notes', 'trash', 'machines', 'models'])
         $(id).classList.toggle('on', name === id || (finding && id === 'search'))
     $('workspaceRegex').hidden = mode !== 'search'
     $('searchBox').hidden = !finding
@@ -966,6 +1011,12 @@ window.addEventListener('keydown', (e) => {
     if (!(e.metaKey || e.ctrlKey) || e.defaultPrevented) return
     if (e.target === $('screen') && e.ctrlKey && !e.shiftKey) return
     let action: (() => unknown) | undefined
+    if (models.active && (key === 'w' || (key === 'f' && !e.shiftKey))) {
+        e.preventDefault()
+        if (key === 'w') closeModels()
+        else models.focus()
+        return
+    }
     if (machine.active && key === 'f' && !e.shiftKey) {
         e.preventDefault()
         machine.filter()
@@ -1068,6 +1119,7 @@ window.parande?.onDisk(async (ids) => {
 })
 window.addEventListener('focus', () => {
     if (active) void inspect(active)
+    if (models.active) models.refresh()
 })
 if (!window.parande) {
     let checking = false

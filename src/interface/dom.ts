@@ -16,6 +16,7 @@ const icons: Record<string, string> = {
     side: 'M3 4h18v16H3ZM9 4v16',
     bottom: 'M3 4h18v16H3ZM3 14h18',
     gear: 'M9 4l1-2h4l1 2 2 1 2-.3 2 3.5L19 11v2l2 2.8-2 3.5-2-.3-2 1-1 2h-4l-1-2-2-1-2 .3-2-3.5L5 13v-2L3 8.2l2-3.5L7 5zM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',
+    models: 'M12 2 2.8 7v10L12 22l9.2-5V7L12 2Zm0 20V12M3 7l9 5 9-5M7.5 4.5l9 5v5',
     machine: 'M3 4h18v13H3zM9 21h6M12 17v4M5 11h3l2-4 3 7 2-4h4',
     files: 'M7 7h9l5 5v10H7ZM16 7v5h5M3 17V2h10l3 3',
     file: 'M5 2h9l5 5v15H5ZM14 2v6h5',

@@ -16,6 +16,12 @@ export type Change = {
 }
 export type Changed = { updates: Entry[]; removed: string[]; created?: Entry }
 export interface Bridge extends Files {
+    models(
+        action: import('./models.js').CatalogAction,
+        id?: string,
+    ): Promise<import('./models.js').CatalogResult | { error: string }>
+    cancelModels(): void
+    onModelProgress(fn: (event: import('./models.js').ModelProgress) => void): void
     observeMachine(period: false | 1000 | 2000 | 5000): void
     onMachine(fn: (sample: import('./machine.js').MachineEvent) => void): void
     change(request: Change): Promise<Changed>

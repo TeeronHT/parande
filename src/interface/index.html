@@ -45,6 +45,7 @@
                 <button id="search" data-icon="search" title="Search workspace"></button>
                 <button id="notes" data-icon="note" title="Notes"></button>
                 <button id="machines" data-icon="machine" title="Machines" hidden></button>
+                <button id="models" data-icon="models" title="Models" hidden></button>
                 <button id="term" data-icon="term" title="Terminal"></button>
                 <div class="fill"></div>
                 <button id="trash" data-icon="trash" title="Trash"></button>
@@ -100,6 +101,30 @@
                         <button id="exportNote" title="Export as text" data-icon="download"></button>
                     </div>
                     <div id="documents"></div>
+                    <section id="modelsPage" aria-label="Local models" hidden>
+                        <div class="modelsHead">
+                            <div class="modelsIdentity">
+                                <h2 id="modelTitle">Local models</h2>
+                                <span id="modelSub"></span>
+                            </div>
+                            <span class="fill"></span>
+                            <button id="addModel" data-icon="plus">Add model</button>
+                        </div>
+                        <div id="modelTask" hidden>
+                            <span role="status" id="modelProgress"></span
+                            ><progress id="modelMeter" max="100"></progress
+                            ><button id="cancelModel">Cancel</button>
+                        </div>
+                        <div id="modelError" role="alert" hidden></div>
+                        <div id="modelControls">
+                            <button data-model-pane="summary">Overview</button>
+                            <button data-model-pane="tensors">Tensors</button>
+                            <button data-model-pane="runtime">Runtime</button>
+                            <span class="fill"></span>
+                            <button id="modelRefresh" data-icon="refresh" title="Refresh registrations"></button>
+                        </div>
+                        <div id="modelContent" tabindex="0"></div>
+                    </section>
                     <section id="machinePage" aria-label="Local machine" hidden>
                         <div class="machine-head">
                             <div>

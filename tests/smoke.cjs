@@ -18,7 +18,19 @@ process.env.ZDOTDIR = root
 process.env.HISTFILE = path.join(root, 'history')
 process.env.PS1 = 'ready> '
 fs.writeFileSync(path.join(root, '.zshrc'), 'PROMPT="ready> "')
-dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [work] })
+const localModel = path.join(root, 'sample.gguf')
+const runtime = path.join(root, process.platform === 'win32' ? 'llama-server.exe' : 'llama-server')
+let reviews = 0
+dialog.showOpenDialog = async (_win, options) => ({
+    canceled: false,
+    filePaths: [
+        options.title?.includes('GGUF') ? localModel : options.title?.includes('llama-server') ? runtime : work,
+    ],
+})
+dialog.showMessageBox = async (_win, options) => {
+    if (options.title === 'Runtime approval') reviews++
+    return { response: 0 }
+}
 let finished = false
 function done(error) {
     if (finished) return
@@ -108,6 +120,32 @@ app.on('browser-window-created', (_, window) => {
                 assert.equal(fs.readFileSync(source, 'utf8'), '\ufeff// ' + original.slice(1))
             }
             await run('area.focus();area.setSelectionRange(0,0);document.execCommand("insertText",false,"draft ")')
+            const { fixture } = await import('../build/tests/gguf-fixture.js')
+            const bytes = fixture({ name: '<img src=x onerror=alert(1)>', repeat: 130 })
+            fs.writeFileSync(localModel, bytes)
+            fs.writeFileSync(runtime, 'invalid executable', { mode: 0o700 })
+            await click('#models')
+            await wait('!document.getElementById("modelsPage").classList.contains("busy")')
+            await click('#addModel')
+            await wait('!!document.querySelector("#forgetModel")')
+            assert.equal(
+                await run('document.querySelector("#modelTitle").textContent'),
+                '<img src=x onerror=alert(1)>',
+            )
+            assert.equal(await run('document.querySelector("#modelTitle img")'), null)
+            assert.equal(reviews, 0)
+            await click('[data-model-pane="tensors"]')
+            assert.equal(await run('document.querySelectorAll(".tensorTable tbody tr").length'), 100)
+            await run(
+                'const filter=document.getElementById("tensorQuery");filter.value="output_norm";filter.dispatchEvent(new Event("input"))',
+            )
+            assert.equal(await run('document.querySelectorAll(".tensorTable tbody tr").length'), 1)
+            await click('[data-model-pane="runtime"]')
+            await click('#chooseRuntime')
+            await wait('!document.getElementById("modelsPage").classList.contains("busy")')
+            assert.equal(reviews, 1)
+            assert.equal(await run('!!document.getElementById("forgetRuntime")'), false)
+            await click('[data-model-pane="summary"]')
             await run('window.machineTicks=0;window.parande.onMachine(()=>window.machineTicks++)')
             await click('#machines')
             await wait('window.machineTicks>=2 && document.querySelector("#cpuValue").textContent.includes("%")')
@@ -159,6 +197,10 @@ app.on('browser-window-created', (_, window) => {
             await click('#pauseSampling')
             await wait('!document.getElementById("processList").hidden')
             await wait('document.getElementById("sourceInfo").textContent.includes("Refresh 2 s")')
+            await click('#tabs .tab[title="Models"]')
+            await wait(
+                '!document.getElementById("modelsPage").hidden && document.getElementById("machinePage").hidden',
+            )
             await click('#tabs .tab[title$="hello.ts"]')
             assert.equal(await run('area.value.startsWith("draft // ")'), true)
             await run('document.execCommand("undo")')
@@ -169,6 +211,13 @@ app.on('browser-window-created', (_, window) => {
             await click('.machine-tab')
             await click('#tabs .tab.active button[title^="Close"]')
             assert.equal(await run('document.querySelector("#processRows").childElementCount'), 0)
+            await click('#models')
+            await wait('!document.getElementById("modelsPage").classList.contains("busy")')
+            await run('window.confirm=()=>true;void 0')
+            await click('#forgetModel')
+            await wait('!document.querySelector("[data-registration]")')
+            await click('button[title="Close Models"]')
+            assert.deepEqual(fs.readFileSync(localModel), bytes)
             assert.equal(fs.readFileSync(source, 'utf8'), '\ufeff// ' + original.slice(1))
             done()
         } catch (error) {

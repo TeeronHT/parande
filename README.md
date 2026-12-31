@@ -1,6 +1,6 @@
 # Parande
 
-Parande is a local workspace for notes, files and a terminal. The desktop application uses Electron. The browser version runs the same editor and workspace without a local shell.
+Parande is a local workspace for notes, files, a terminal, machine monitoring and model inspection. The desktop application uses Electron. The browser version runs the same editor and workspace without a local shell.
 
 ## Getting started
 
@@ -99,9 +99,21 @@ For a quick check on a Mac, open a disposable file, type an edit, and run `yes >
 
 Run `npm run test:overhead` for a short desktop check with a temporary profile. It tests the monitor while live, paused, under load and closed. The [validation record](docs/validation.md) describes the readings and remaining platform checks.
 
+### Models
+
+On desktop, click the cube in the left bar and choose **Add model**. Pick a single GGUF v2 or v3 file. Parande reads the directory, then reads through the file once to compute its SHA-256 fingerprint. You can cancel the scan. The file stays where it is.
+
+**Overview** shows the architecture, parameter count, context length when available and the tensor encodings. The weight size covers tensor data. Running a model will also need memory for the cache, buffers and runtime. In **Tensors**, use ⌘F or Ctrl F to filter by name or encoding.
+
+If you move a file, choose **Locate**. The fingerprint must match. Use **Rescan** if you deliberately replaced the file and want to update its registration. **Forget** and **Clear registrations** leave the files alone.
+
+You can inspect models without a runtime. To check an installed build, choose **Runtime → Choose llama-server** and select the executable itself. Review its full path and fingerprint before approving. The checks run code with your permissions. Only approve a build you trust. Parande records the version and advertised options. M7.1 does not run inference or install a runtime.
+
 ## Local data
 
 Desktop notes and recovery copies use IndexedDB in the Parande Desktop profile. On macOS the profile is under ~/Library/Application Support/Parande Desktop. A recent.json file stores up to 24 recently opened paths. A small workspace.json records authorized paths on a normal quit when restoration is enabled. Recovered files open separately. Review them and save to a new name.
+
+The desktop profile also contains models.json once you register a file. It records local paths, file identities, fingerprints and the last runtime check in plain text. Keep this file private. The model registry is separate from the notebook and workspace.
 
 Browser notes belong to the browser profile and origin, including the port. Browser and desktop data are separate. Clearing site data removes browser notes and drafts. Neither storage area is an encrypted backup. Keep separate copies of important work.
 

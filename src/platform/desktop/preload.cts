@@ -9,6 +9,11 @@ ipcRenderer.on('machine:sample', (_, sample, serial) => {
     }
 })
 const api: Bridge = {
+    models: (action, id) => ipcRenderer.invoke('models', action, id),
+    cancelModels: () => ipcRenderer.send('models:cancel'),
+    onModelProgress: (fn) => {
+        ipcRenderer.on('models:progress', (_, event) => fn(event))
+    },
     observeMachine: (enabled) => {
         if (enabled === false || enabled === 1000 || enabled === 2000 || enabled === 5000)
             ipcRenderer.send('machine:observe', enabled)
