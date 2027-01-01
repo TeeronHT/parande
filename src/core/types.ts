@@ -16,6 +16,13 @@ export type Change = {
 }
 export type Changed = { updates: Entry[]; removed: string[]; created?: Entry }
 export interface Bridge extends Files {
+    inference(command: import('./inference.js').Command): Promise<import('./inference.js').Reply>
+    deployment(
+        action: 'state' | 'start' | 'stop',
+        id?: string,
+        input?: import('./deployment.js').Settings,
+    ): Promise<import('./deployment.js').DeploymentState>
+    onDeployment(fn: (state: import('./deployment.js').DeploymentState) => void): void
     models(
         action: import('./models.js').CatalogAction,
         id?: string,

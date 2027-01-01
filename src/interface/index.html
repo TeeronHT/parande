@@ -110,6 +110,11 @@
                             <span class="fill"></span>
                             <button id="addModel" data-icon="plus">Add model</button>
                         </div>
+                        <div id="deploymentBar" class="modelActions" hidden>
+                            <span id="deploymentLabel" role="status"></span
+                            ><button id="deploymentProcess" hidden></button
+                            ><button id="stopDeployment">Stop</button>
+                        </div>
                         <div id="modelTask" hidden>
                             <span role="status" id="modelProgress"></span
                             ><progress id="modelMeter" max="100"></progress
@@ -120,10 +125,76 @@
                             <button data-model-pane="summary">Overview</button>
                             <button data-model-pane="tensors">Tensors</button>
                             <button data-model-pane="runtime">Runtime</button>
+                            <button data-model-pane="console">Console</button>
                             <span class="fill"></span>
                             <button id="modelRefresh" data-icon="refresh" title="Refresh registrations"></button>
                         </div>
                         <div id="modelContent" tabindex="0"></div>
+                        <section id="consolePane" aria-label="Inference console" hidden>
+                            <details class="consolePlan">
+                                <summary id="activePlan">No active plan</summary>
+                                <pre id="planIdentity"></pre>
+                            </details>
+                            <div id="requestList" aria-label="Requests"></div>
+                            <div class="consoleBody">
+                                <details id="submitted" hidden>
+                                    <summary>Submitted prompt</summary>
+                                    <pre id="submittedText"></pre>
+                                    <small id="requestIdentity"></small>
+                                </details>
+                                <pre id="completionOutput" tabindex="0" aria-label="Model output"></pre>
+                                <div id="requestState" role="status"></div>
+                                <div id="requestTiming"></div>
+                            </div>
+                            <div class="composer">
+                                <textarea
+                                    rows="3"
+                                    id="promptText"
+                                    placeholder="Raw text prompt · ⌘ / Ctrl + Enter to send"
+                                    aria-label="Raw text prompt"
+                                    autocomplete="off"
+                                    autocorrect="off"
+                                    autocapitalize="off"
+                                    spellcheck="false"
+                                ></textarea>
+                                <div id="consoleWarning" role="alert"></div>
+                                <div class="modelActions">
+                                    <label
+                                        >Tokens
+                                        <input id="promptTokens" type="number" min="1" max="4096" value="256"
+                                    /></label>
+                                    <label
+                                        >Temperature
+                                        <input
+                                            id="promptTemp"
+                                            type="number"
+                                            min="0"
+                                            max="2"
+                                            step="0.1"
+                                            value="0.7"
+                                    /></label>
+                                    <label
+                                        >Seed
+                                        <input
+                                            id="promptSeed"
+                                            type="number"
+                                            min="0"
+                                            max="2147483647"
+                                            placeholder="Auto"
+                                    /></label>
+                                    <span class="fill"></span>
+                                    <button id="clearPrompts">Clear</button
+                                    ><button
+                                        id="retryPrompt"
+                                        title="Resubmit the selected prompt with its original settings"
+                                        disabled
+                                    >
+                                        Retry</button
+                                    ><button id="cancelPrompt" disabled>Cancel</button
+                                    ><button id="submitPrompt" disabled>Send</button>
+                                </div>
+                            </div>
+                        </section>
                     </section>
                     <section id="machinePage" aria-label="Local machine" hidden>
                         <div class="machine-head">
@@ -311,8 +382,8 @@
         </main>
         <footer>
             <span id="platform"></span><span id="status" role="status"></span><span class="fill"></span
-            ><span id="position"></span><button id="zoomReset">100%</button><span id="encoding"></span
-            ><span id="language"></span>
+            ><button id="deploymentStatus" hidden></button><span id="position"></span
+            ><button id="zoomReset">100%</button><span id="encoding"></span><span id="language"></span>
         </footer>
         <div id="toast" hidden role="alert"></div>
         <div id="menu" hidden></div>

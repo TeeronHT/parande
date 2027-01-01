@@ -28,7 +28,7 @@ dialog.showOpenDialog = async (_win, options) => ({
     ],
 })
 dialog.showMessageBox = async (_win, options) => {
-    if (options.title === 'Runtime approval') reviews++
+    if (options.title === 'Runtime approval' && ++reviews === 2) return { response: 1 }
     return { response: 0 }
 }
 let finished = false
@@ -85,11 +85,11 @@ app.on('browser-window-created', (_, window) => {
             await click('#openFolder')
             await wait('!!document.querySelector(".row.code:not(.open)")')
             await click('.row.code:not(.open)')
-            await wait('!!document.querySelector("textarea")')
-            assert.equal(await run('document.querySelector("textarea").selectionStart'), 0)
+            await wait('!!document.querySelector("#documents textarea")')
+            assert.equal(await run('document.querySelector("#documents textarea").selectionStart'), 0)
             assert.equal(fs.readFileSync(source, 'utf8'), original)
             await run(
-                'const area=document.querySelector("textarea");area.focus();area.setSelectionRange(0,0);document.execCommand("insertText",false,"// ")',
+                'const area=document.querySelector("#documents textarea");area.focus();area.setSelectionRange(0,0);document.execCommand("insertText",false,"// ")',
             )
             assert.equal(fs.readFileSync(source, 'utf8'), original)
             await run('window.dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true}))')
@@ -107,16 +107,19 @@ app.on('browser-window-created', (_, window) => {
             await click('#hideTerm')
             await click('#toggleTerm')
             assert.equal(await run('document.querySelectorAll("#shells option").length'), 1)
-            assert.equal(await run('document.querySelector("textarea").value.startsWith("// ")'), true)
+            assert.equal(await run('document.querySelector("#documents textarea").value.startsWith("// ")'), true)
             if (process.platform !== 'win32') {
                 fs.writeFileSync(path.join(work, 'extra note.md'), 'Open command fixture')
                 await wait('document.querySelector("#screen").innerText.includes("ready>")')
                 await run(
                     'window.parande.input(document.querySelector("#shells").value, "open \\"extra note.md\\" hello.ts\\r")',
                 )
-                await wait('document.querySelectorAll("textarea").length===2')
+                await wait('document.querySelectorAll("#documents textarea").length===2')
                 await wait('document.activeElement===area')
-                assert.equal(await run('document.querySelectorAll("textarea")[1].value'), 'Open command fixture')
+                assert.equal(
+                    await run('document.querySelectorAll("#documents textarea")[1].value'),
+                    'Open command fixture',
+                )
                 assert.equal(fs.readFileSync(source, 'utf8'), '\ufeff// ' + original.slice(1))
             }
             await run('area.focus();area.setSelectionRange(0,0);document.execCommand("insertText",false,"draft ")')
@@ -145,7 +148,24 @@ app.on('browser-window-created', (_, window) => {
             await wait('!document.getElementById("modelsPage").classList.contains("busy")')
             assert.equal(reviews, 1)
             assert.equal(await run('!!document.getElementById("forgetRuntime")'), false)
+            if (process.platform !== 'win32') {
+                fs.writeFileSync(
+                    runtime,
+                    '#!/bin/sh\necho "version: 123 --model --host --port --ctx-size --parallel"\n',
+                )
+                await click('#chooseRuntime')
+                await wait('!!document.querySelector("#forgetRuntime")')
+            }
             await click('[data-model-pane="summary"]')
+            if (process.platform !== 'win32') {
+                await run(
+                    'const threads=document.querySelector(".planSettings input");threads.value="0";threads.dispatchEvent(new Event("input"))',
+                )
+                assert.equal(await run('document.querySelector("#runModel").disabled'), true)
+                await run('threads.value="1024";threads.dispatchEvent(new Event("input"))')
+                await click('#runModel')
+                await wait('document.querySelector("#deploymentLabel").textContent.includes("declined")')
+            }
             await run('window.machineTicks=0;window.parande.onMachine(()=>window.machineTicks++)')
             await click('#machines')
             await wait('window.machineTicks>=2 && document.querySelector("#cpuValue").textContent.includes("%")')
@@ -219,6 +239,77 @@ app.on('browser-window-created', (_, window) => {
             await click('button[title="Close Models"]')
             assert.deepEqual(fs.readFileSync(localModel), bytes)
             assert.equal(fs.readFileSync(source, 'utf8'), '\ufeff// ' + original.slice(1))
+            // Exercise the real preload and console with a controlled generator.
+            const { Requests } = await import('../build/src/platform/desktop/completions.js')
+            const { ipcMain } = require('electron')
+            const { setTimeout: delay } = require('node:timers/promises')
+            const requests = new Requests(
+                'fixture',
+                1,
+                2048,
+                async (input, emit, signal) => {
+                    emit('<img src=x onerror=alert(1)>')
+                    if (input.prompt === 'cancel me') await delay(12000, undefined, { signal })
+                    emit(' · 🙂')
+                    return { inputTokens: 2, outputTokens: 3, finish: 'stop' }
+                },
+                () => {},
+            )
+            ipcMain.removeHandler('inference')
+            ipcMain.handle('inference', (_, c) => requests.command(c))
+            window.webContents.send('deployment:state', {
+                id: 'fixture',
+                file: 'example.gguf',
+                phase: 'Ready',
+                pid: process.pid,
+                detail: 'Fixture',
+                started: Date.now(),
+                launch: {
+                    modelName: 'Example GGUF',
+                    threads: 4,
+                    layers: 0,
+                    context: 2048,
+                    slots: 1,
+                    idle: 5,
+                    batch: 256,
+                    version: 'test',
+                    runtimeDigest: 'abc',
+                    modelDigest: 'def',
+                },
+            })
+            await wait('!document.querySelector("#deploymentStatus").hidden')
+            await click('#deploymentStatus')
+            await wait('!document.querySelector("#consolePane").hidden')
+            const send = async (value) => {
+                await run('document.querySelector("#promptText").value=' + JSON.stringify(value))
+                await click('#submitPrompt')
+            }
+            await send('first')
+            await wait('document.querySelector("#requestState").textContent==="Completed"')
+            assert.equal(await run('document.querySelector("#completionOutput img")===null'), true)
+            assert.equal(
+                await run('document.querySelector("#completionOutput").textContent'),
+                '<img src=x onerror=alert(1)> · 🙂',
+            )
+            assert.equal(await run('document.activeElement.id'), 'promptText')
+            await click('#retryPrompt')
+            await wait(
+                'document.querySelectorAll("#requestList button").length===2 && document.querySelector("#requestState").textContent==="Completed"',
+            )
+            await send('cancel me')
+            await wait('document.querySelector("#requestState").textContent==="Streaming"')
+            await click('#cancelPrompt')
+            await wait('document.querySelector("#requestState").textContent.includes("Cancelled")')
+            await send('third')
+            await wait('document.querySelector("#requestState").textContent==="Completed"')
+            await click('#deploymentProcess')
+            await wait('document.querySelector("#chosenState").textContent.includes("PID ' + process.pid + ' ")')
+            await click('#deploymentStatus')
+            await wait('document.querySelector("#requestList").childElementCount===4')
+            await click('#clearPrompts')
+            assert.equal(await run('document.querySelector("#completionOutput").textContent'), '')
+            assert.equal(await run('document.querySelector("#submittedText").textContent'), '')
+            requests.close()
             done()
         } catch (error) {
             done(error)

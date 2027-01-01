@@ -1,4 +1,5 @@
 import { isPeriod, type Period } from '../../core/machine.js'
+import { Deployment } from './deployment.js'
 import { Models } from './models.js'
 import { ModelError } from '../../core/models.js'
 import { Sampling } from './sampling.js'
@@ -153,8 +154,38 @@ else
                 if (!wc.isDestroyed() && wc.getURL() === page) wc.send('models:progress', event)
             },
         })
+        let quitting = false
+        const service = new Deployment(
+            models,
+            async (detail, risk) => {
+                const result = await dialog.showMessageBox(win, {
+                    title: 'Local deployment',
+                    type: 'warning',
+                    message: risk ? 'Review memory risk and start this runtime?' : 'Start this local model?',
+                    detail,
+                    buttons: ['Cancel', risk ? 'Accept risk and run' : 'Run'],
+                    defaultId: 0,
+                    cancelId: 0,
+                    noLink: true,
+                })
+                return result.response === 1
+            },
+            (state) => {
+                if (!wc.isDestroyed() && wc.getURL() === page) wc.send('deployment:state', state)
+            },
+        )
+        handle('inference', (command) => service.command(command))
+        handle('deployment', async (action, id, input) => {
+            if (action === 'start' && !quitting && !approved) service.start(id, input)
+            if (action === 'stop' && id === service.state.id) await service.stop()
+            return service.state
+        })
+        wc.on('render-process-gone', () => void service.stop())
+        wc.on('did-start-loading', () => void service.stop())
         handle('models', async (...args) => {
             const [action, id] = args
+            if (service.active && !['inspect', 'list'].includes(action))
+                return { error: 'Stop the deployment before changing registrations.' }
             if (
                 args.length !== 2 ||
                 typeof action !== 'string' ||
@@ -278,6 +309,29 @@ else
             }
         })
         win.on('close', (event) => {
+            if (service.active && (approved || wc.isCrashed() || wc.isLoading() || wc.getURL() !== page)) {
+                event.preventDefault()
+                if (quitting) return
+                if (
+                    !wc.isCrashed() &&
+                    dialog.showMessageBoxSync(win, {
+                        type: 'warning',
+                        message: 'Stop the local deployment and quit?',
+                        detail: service.state.file || 'Local model',
+                        buttons: ['Cancel', 'Stop and quit'],
+                        defaultId: 0,
+                        cancelId: 0,
+                    }) !== 1
+                ) {
+                    approved = false
+                    return
+                }
+                quitting = true
+                void service.stop().then(() => {
+                    if (!win.isDestroyed()) win.close()
+                })
+                return
+            }
             if (!approved && !wc.isCrashed() && wc.getURL() === page && !wc.isLoading()) {
                 event.preventDefault()
                 wc.send('closing')
@@ -288,7 +342,7 @@ else
             shells.close()
             monitor.close()
             launcher.close()
-            app.quit()
+            void service.stop().then(() => app.quit())
         })
         app.on('second-instance', () => {
             win.restore()

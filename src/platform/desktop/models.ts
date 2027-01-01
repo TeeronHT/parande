@@ -66,6 +66,7 @@ async function readAt(file: FileHandle, offset: number, length: number) {
 const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)
 export class Models {
     private file: string
+    mutating = false
     private job?: AbortController
     constructor(
         private root: string,
@@ -188,8 +189,51 @@ export class Models {
         signal.throwIfAborted()
         return hash.digest('hex')
     }
+    async launchFiles(id: string, signal: AbortSignal) {
+        const s = await this.load()
+        const model = s.models.find((m) => m.id === id),
+            runtime = s.runtime
+        check(model && runtime, 'Register a model and a trusted runtime first.')
+        const verify = async () => {
+            for (const r of [model, runtime]) {
+                signal.throwIfAborted()
+                check(
+                    stamp(await this.verify(r.path)) === r.stamp,
+                    'A registered file changed. Recheck it before starting.',
+                )
+            }
+        }
+        await verify()
+        check(
+            !/[\p{Cc}\p{Cf}]/u.test(model.path + runtime.path) &&
+                /\.gguf$/i.test(model.path) &&
+                basename(runtime.path) === 'llama-server',
+            'Invalid launch files.',
+        )
+        async function read<T>(record: RecordFile, fn: (file: FileHandle) => Promise<T>) {
+            const file = await open(record.path, flags)
+            try {
+                check(stamp(await file.stat({ bigint: true })) === record.stamp)
+                const result = await fn(file)
+                check(stamp(await file.stat({ bigint: true })) === record.stamp)
+                return result
+            } finally {
+                await file.close()
+            }
+        }
+        const info = await read(model, (f) => inspectGGUF(model.bytes, (at, n) => readAt(f, at, n), signal))
+        const validate = async () => {
+            for (const r of [runtime, model]) {
+                const digest = await read(r, (f) => this.digest(f, r.bytes, signal, r === runtime))
+                check(digest === r.digest, 'Fingerprint mismatch. Recheck the selected files.')
+            }
+            await verify()
+        }
+        return { model, runtime, info, verify, validate }
+    }
     async run(action: CatalogAction, id?: string): Promise<CatalogResult> {
         check(!this.job, 'A model operation is already running.')
+        this.mutating = action !== 'list' && action !== 'inspect'
         const job = (this.job = new AbortController())
         try {
             const result = await this.perform(action, id, job.signal)
@@ -200,6 +244,7 @@ export class Models {
             if (error instanceof ModelError) throw error
             throw new ModelError('Could not complete this model operation. Check file access and try again.')
         } finally {
+            this.mutating = false
             this.job = undefined
         }
     }

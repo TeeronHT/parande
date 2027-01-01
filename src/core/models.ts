@@ -20,6 +20,10 @@ export type RuntimeInfo = {
     context: boolean
     parallel: boolean
     offload: boolean
+    privateLaunch?: boolean
+    noCache?: boolean
+    noAgent?: boolean
+    noProxy?: boolean
     server: boolean
 }
 export type Registration = {

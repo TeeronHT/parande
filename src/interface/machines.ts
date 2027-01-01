@@ -93,6 +93,10 @@ export function machineView() {
         broken = false,
         ageTimer = 0
     let sample: MachineSample | undefined, chosen: ProcessRow | undefined
+    let workerPID: number | undefined
+    api?.onDeployment((state) => {
+        if (workerPID !== state.pid) workerPID = undefined
+    })
     let visible: ProcessRow[] = []
     let order: 'cpu' | 'resident' | 'footprint' | 'pid' | 'name' = 'cpu',
         ascending = false
@@ -196,8 +200,10 @@ export function machineView() {
     new ResizeObserver(renderWindow).observe(list)
     function drawRows() {
         const term = query.value.trim().toLowerCase()
-        visible = (sample?.processes ?? []).filter(
-            (r) => r.name.toLowerCase().includes(term) || String(r.pid).includes(term),
+        visible = (sample?.processes ?? []).filter((r) =>
+            workerPID !== undefined
+                ? r.pid === workerPID
+                : r.name.toLowerCase().includes(term) || String(r.pid).includes(term),
         )
         visible.sort((a, b) => {
             const x = a[order],
@@ -291,6 +297,7 @@ export function machineView() {
             if (['Enter', 'ArrowDown'].includes(e.key)) key(e)
         }
         query.oninput = () => {
+            workerPID = undefined
             list.scrollTop = 0
             drawRows()
         }
@@ -445,6 +452,10 @@ export function machineView() {
         broken = !data
         if (data) {
             sample = data
+            if (workerPID !== undefined && !chosen) {
+                const row = data.processes.find((r) => r.pid === workerPID)
+                if (row) select(row)
+            }
             timeline.push(data)
             $('hostSpecs').textContent = [
                 data.os,
@@ -479,6 +490,16 @@ export function machineView() {
             if (!$('processTools').hidden) query.focus({ preventScroll: true })
             else $('resourceDetail').focus({ preventScroll: true })
         },
+        worker(pid: number) {
+            paused = false
+            cursorTime = undefined
+            workerPID = pid
+            select()
+            query.value = String(pid)
+            list.scrollTop = 0
+            openResource('Processes')
+            subscribe()
+        },
         hide: leave,
         filter() {
             if ($('processTools').hidden) {
@@ -491,6 +512,7 @@ export function machineView() {
             query.select()
         },
         close() {
+            workerPID = undefined
             opened = false
             paused = false
             broken = false

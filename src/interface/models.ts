@@ -1,3 +1,5 @@
+import { inferenceConsole } from './console.js'
+import { plan, limits, type Settings, type DeploymentState } from '../core/deployment.js'
 import type { Catalog, CatalogAction, ModelInfo, Registration } from '../core/models.js'
 import { $, el, icon } from './dom.js'
 import { bytes } from './resources.js'
@@ -15,10 +17,62 @@ function facts(rows: [string, string][]) {
 }
 const unit = (n?: number) => (n == null ? 'Unknown' : n.toLocaleString())
 const stateText = { current: 'Registered', changed: 'Changed', missing: 'Missing', unavailable: 'Unavailable' }
-export function modelsView(updateTree: () => void) {
+export function modelsView(updateTree: () => void, inspect: (pid: number) => void) {
     const page = $('modelsPage'),
         content = $('modelContent'),
         api = window.parande
+    const consoleView = api ? inferenceConsole(api) : undefined
+    const drafts = new Map<string, Settings>()
+    let current: DeploymentState = { phase: 'Stopped', detail: '' }
+    let ticker = 0
+    const running = () => !['Stopped', 'Failed'].includes(current.phase)
+    function report(state: DeploymentState) {
+        const changed = current.phase !== state.phase
+        current = state
+        if (changed && pane === 'runtime' && !page.hidden) draw()
+        consoleView?.report(state)
+        if (pane === 'console')
+            $('modelTitle').textContent = state.launch?.modelName || state.file || 'Inference console'
+        const worker = $('deploymentProcess')
+        worker.hidden = !state.pid
+        worker.textContent = state.pid ? 'PID ' + state.pid + ' ↗' : ''
+        worker.title = 'Inspect this process in Machines'
+        worker.onclick = () => {
+            if (state.pid) inspect(state.pid)
+        }
+        const active = running()
+        const badge = $('deploymentStatus'),
+            stop = $<HTMLButtonElement>('stopDeployment')
+        $('deploymentBar').hidden = !state.id
+        stop.hidden = !active
+        stop.disabled = state.phase === 'Stopping'
+        badge.hidden = !active && state.phase !== 'Failed'
+        badge.textContent = 'Model · ' + state.phase
+        badge.title = [state.file, state.detail].filter(Boolean).join(' · ')
+        function paint() {
+            const elapsed =
+                active && state.started ? Math.max(0, Math.floor((Date.now() - state.started) / 1000)) + 's' : ''
+            $('deploymentLabel').textContent = [
+                state.file,
+                state.phase,
+                elapsed,
+                state.phase === 'Ready'
+                    ? (state.running ?? 0) + ' active · ' + (state.waiting ?? 0) + ' queued'
+                    : '',
+                state.detail,
+            ]
+                .filter(Boolean)
+                .join(' · ')
+        }
+        clearInterval(ticker)
+        paint()
+        if (active) ticker = window.setInterval(paint, 1000)
+        const start = document.querySelector<HTMLButtonElement>('#runModel')
+        if (start) start.disabled = active || start.dataset.valid !== 'true'
+    }
+    api?.onDeployment(report)
+    api?.deployment('state').then(report)
+    $('stopDeployment').onclick = () => void api?.deployment('stop', current.id)
     const panes = Array.from(page.querySelectorAll<HTMLButtonElement>('[data-model-pane]'))
     let catalog: Catalog | undefined, info: ModelInfo | undefined, selected: string | undefined
     let pane = 'summary',
@@ -109,7 +163,7 @@ export function modelsView(updateTree: () => void) {
     $('modelRefresh').onclick = () => void run('list')
     $('addModel').onclick = () => void run('add')
     function switchPane(next: string) {
-        if (busy) return
+        if (busy && next !== 'console' && pane !== 'console') return
         pane = next
         draw()
         updateTree()
@@ -121,7 +175,7 @@ export function modelsView(updateTree: () => void) {
         content.append(root)
         return root
     }
-    function actions(...buttons: HTMLButtonElement[]) {
+    function actions(...buttons: HTMLElement[]) {
         const bar = el('div', 'modelActions')
         bar.append(...buttons)
         return bar
@@ -172,19 +226,27 @@ export function modelsView(updateTree: () => void) {
             ),
         )
         if (ok) {
+            const live = current.phase === 'Ready' && current.launch?.runtimeDigest === r.digest
             const flag = (yes: boolean) => (yes ? 'Advertised' : 'Unknown')
             const capabilities = section('Runtime capabilities')
             capabilities.append(
                 facts([
-                    ['GGUF', r.info.server ? 'llama-server · model support unverified' : 'Unknown'],
+                    [
+                        'GGUF',
+                        live
+                            ? 'One-token check passed'
+                            : r.info.server
+                              ? 'llama-server · model support unverified'
+                              : 'Unknown',
+                    ],
                     ['Devices', r.info.devices.join(', ') || 'Unknown'],
                     ['GPU offload', flag(r.info.offload)],
                     ['Context size', flag(r.info.context)],
                     ['Parallel requests', flag(r.info.parallel)],
-                    ['Streaming', 'Unknown'],
-                    ['Cancellation', 'Unknown'],
-                    ['Token counts', 'Unknown'],
-                    ['Transport', 'HTTP options advertised'],
+                    ['Streaming', 'Checked per request'],
+                    ['Cancellation', 'Local disconnect · runtime cancellation unconfirmed'],
+                    ['Token counts', live ? 'Available for startup check · optional in streams' : 'Unknown'],
+                    ['Transport', live ? 'Authenticated private Unix socket' : 'HTTP options advertised'],
                 ]),
             )
             capabilities.append(
@@ -278,6 +340,113 @@ export function modelsView(updateTree: () => void) {
             )
         }
     }
+    function launchPanel(r: Registration, m: ModelInfo, c: Catalog) {
+        const box = section('Run locally')
+        if (!c.runtime || c.runtime.state !== 'current') {
+            box.append(
+                el('p', '', 'Check a trusted llama-server executable before launching.'),
+                actions(button('Runtime settings', () => switchPane('runtime'))),
+            )
+            return
+        }
+        if (c.platform === 'win32') {
+            box.append(el('p', '', 'Private launch requires macOS or Linux.'))
+            return
+        }
+        const settings: Settings = drafts.get(r.digest) ?? {
+            context: Math.min(m.context || 2048, 2048),
+            slots: 1,
+            threads: Math.min(8, c.cores),
+            layers: 0,
+            batch: 256,
+            idle: 10,
+        }
+        if (drafts.size >= 128 && !drafts.has(r.digest)) drafts.delete(drafts.keys().next().value!)
+        drafts.set(r.digest, settings)
+        if (running())
+            box.append(el('p', '', 'Edits apply to the next launch. The console shows the running plan.'))
+        const labels = {
+            context: 'Tokens per slot',
+            slots: 'Parallel slots',
+            threads: 'CPU threads',
+            layers: 'GPU layers',
+            batch: 'Batch size',
+            idle: 'Idle minutes',
+        }
+        const details = el('details'),
+            grid = el('div', 'planSettings')
+        details.append(el('summary', '', 'Launch settings'), grid)
+        const note = el('p'),
+            start = button(
+                'Run',
+                () => {
+                    if (!api || running()) return
+                    start.disabled = true
+                    void api.deployment('start', r.id, settings).catch(() => {
+                        message('Could not confirm launch. Check deployment status.')
+                        start.disabled = false
+                    })
+                },
+                'runModel',
+            )
+        const summary = el('p')
+        function preview() {
+            start.dataset.valid = 'false'
+            summary.textContent = ''
+            try {
+                const p = plan(settings, m, c.cores, c.ram)
+                start.dataset.valid = 'true'
+                summary.textContent =
+                    (p.layers ? p.layers + ' GPU layers' : 'CPU') +
+                    ' · ' +
+                    p.threads +
+                    ' threads · ' +
+                    p.total.toLocaleString() +
+                    ' tokens total · ' +
+                    p.slots +
+                    ' slots · ' +
+                    p.idle +
+                    ' min idle'
+                note.textContent =
+                    'Weights ' +
+                    bytes(m.weightBytes) +
+                    ' · FP16 KV cache ' +
+                    (p.kv ? bytes(p.kv) : 'unknown') +
+                    ' · Estimated ' +
+                    bytes(p.low) +
+                    ' – ' +
+                    bytes(p.high) +
+                    (p.kv ? '' : ' plus cache') +
+                    ' including approximate overhead. ' +
+                    (p.risk ? 'Check memory pressure before starting.' : 'Actual use may vary.')
+            } catch (e) {
+                note.textContent = (e as Error).message
+            }
+            start.disabled = running() || start.dataset.valid !== 'true'
+        }
+        for (const k of Object.keys(settings) as (keyof Settings)[]) {
+            const label = el('label', '', labels[k]),
+                input = el('input')
+            input.type = 'number'
+            input.min = String(limits[k][0])
+            input.max = String(limits[k][1])
+            input.value = String(settings[k])
+            input.disabled = k === 'layers' && !c.runtime.info.offload
+            input.oninput = () => {
+                settings[k] = input.valueAsNumber
+                preview()
+            }
+            label.append(input)
+            grid.append(label)
+        }
+        preview()
+        box.append(
+            summary,
+            details,
+            note,
+            actions(start, el('span', '', 'Private socket · ' + c.runtime.info.version)),
+        )
+    }
     function overview(r: Registration) {
         const box = section('Registration')
         box.append(
@@ -319,6 +488,7 @@ export function modelsView(updateTree: () => void) {
         )
         box.append(controls)
         if (info) {
+            if (catalog) launchPanel(r, info, catalog)
             const arch = section('Model structure')
             arch.append(
                 facts([
@@ -391,20 +561,30 @@ export function modelsView(updateTree: () => void) {
     }
     function draw() {
         const r = chosen()
-        const title = pane === 'runtime' ? 'Inference runtime' : info?.name || r?.file || 'Local models'
+        const isConsole = pane === 'console'
+        $('consolePane').hidden = !isConsole
+        content.hidden = isConsole
+        $('modelRefresh').hidden = isConsole
+        $('addModel').hidden = isConsole
+        const title = isConsole
+            ? current.launch?.modelName || current.file || 'Inference console'
+            : pane === 'runtime'
+              ? 'Inference runtime'
+              : info?.name || r?.file || 'Local models'
         $('modelTitle').textContent = $('modelTitle').title = title
-        $('modelSub').textContent =
-            pane === 'runtime'
-                ? 'Local · llama.cpp'
-                : info
-                  ? [
-                        info.architecture,
-                        unit(info.parameters) + ' parameters',
-                        bytes(info.weightBytes) + ' weights',
-                    ].join('   ·   ')
-                  : r
-                    ? stateText[r.state]
-                    : 'GGUF · Read only'
+        $('modelSub').textContent = isConsole
+            ? 'Raw completion · Each request is independent · Session only'
+            : pane === 'runtime'
+              ? 'Local · llama.cpp'
+              : info
+                ? [
+                      info.architecture,
+                      unit(info.parameters) + ' parameters',
+                      bytes(info.weightBytes) + ' weights',
+                  ].join('   ·   ')
+                : r
+                  ? stateText[r.state]
+                  : 'GGUF · Read only'
         for (const b of panes) {
             b.setAttribute('aria-pressed', String(b.dataset.modelPane === pane))
             if (b.dataset.modelPane === 'tensors') {
@@ -414,12 +594,14 @@ export function modelsView(updateTree: () => void) {
         }
         content.replaceChildren()
         content.scrollTop = 0
+        if (isConsole) return
         if (pane === 'runtime') runtime()
         else if (pane === 'tensors' && info) tensors(info)
         else if (r) overview(r)
         else library()
     }
     function hide() {
+        consoleView?.detach()
         page.hidden = true
         clearInterval(timer)
     }
@@ -440,6 +622,18 @@ export function modelsView(updateTree: () => void) {
         },
         hide,
         refresh,
+        canClose() {
+            return (
+                !consoleView?.hasPending() ||
+                confirm(
+                    'Closing Models cancels pending requests and clears the console. The runtime will stay open. Continue?',
+                )
+            )
+        },
+        console() {
+            switchPane('console')
+            consoleView?.focus()
+        },
         close() {
             hide()
             opened = false
@@ -450,12 +644,17 @@ export function modelsView(updateTree: () => void) {
             selected = undefined
             search = ''
             pane = 'summary'
+            consoleView?.clear()
             message('')
             task.hidden = true
             content.replaceChildren()
             $('modelTitle').textContent = $('modelTitle').title = $('modelSub').textContent = ''
         },
         focus() {
+            if (pane === 'console') {
+                consoleView?.focus()
+                return
+            }
             if (info) switchPane('tensors')
             const filter = document.querySelector<HTMLInputElement>('#tensorQuery')
             if (filter) {
@@ -478,10 +677,16 @@ export function modelsView(updateTree: () => void) {
                     switchPane('summary')
                 }
             })
+            entry('Console', pane === 'console', 'term', () => switchPane('console'))
             entry('Runtime', pane === 'runtime', 'term', () => switchPane('runtime'))
             root.append(el('div', 'row group', 'Registered · ' + (catalog?.models.length ?? 0)))
             for (const r of catalog?.models ?? []) {
-                const item = entry(r.file, r.id === selected && pane !== 'runtime', 'file', () => choose(r))
+                const item = entry(
+                    r.file,
+                    r.id === selected && (pane === 'summary' || pane === 'tensors'),
+                    'file',
+                    () => choose(r),
+                )
                 item.dataset.registration = r.id
                 item.append(el('small', '', r.state === 'current' ? r.digest.slice(0, 7) : stateText[r.state]))
                 item.title = r.file + ' · ' + r.digest

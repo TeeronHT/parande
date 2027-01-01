@@ -48,14 +48,24 @@ const tree = $('tree'),
     tabs = $('tabs')
 buttons()
 const machine = machineView()
-const models = modelsView(() => {
-    if (mode === 'models') renderTree()
-})
+const models = modelsView(
+    () => {
+        if (mode === 'models') renderTree()
+    },
+    (pid) => {
+        showMachine()
+        machine.worker(pid)
+    },
+)
 const machineID = 'view:local-machine',
     modelsID = 'view:models'
 let lastDoc: Doc | undefined
 $('machines').hidden = $('models').hidden = !window.parande
 $('machines').onclick = () => showMachine()
+$('deploymentStatus').onclick = () => {
+    showModels()
+    models.console()
+}
 $('models').onclick = () => showModels()
 function currentID() {
     return machine.active ? machineID : models.active ? modelsID : active?.id
@@ -110,7 +120,7 @@ function closeMachine() {
     closeTool('machines')
 }
 function closeModels() {
-    closeTool('models')
+    if (models.canClose()) closeTool('models')
 }
 const { locate, find, dismiss } = documentFind(() => active)
 const panel = terminal(
@@ -152,7 +162,7 @@ drag('sizer', (e) =>
 new ResizeObserver(() => active?.view.paint()).observe($('documents'))
 function position() {
     if (machine.active || models.active) {
-        $('status').textContent = 'Read only'
+        $('status').textContent = models.active ? 'Local runtime' : 'Read only'
         $('language').textContent = models.active ? 'Models' : 'Machines'
         $('encoding').textContent = $('position').textContent = ''
         return

@@ -1667,3 +1667,169 @@ dialog button {
         font-size: 11px;
     }
 }
+#deploymentBar {
+    padding: 9px var(--inset);
+    border-bottom: 1px solid var(--rule);
+    font-size: 12px;
+}
+#deploymentLabel {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+#deploymentStatus,
+#runModel:not(:disabled) {
+    color: var(--accent);
+}
+#modelsPage summary {
+    cursor: pointer;
+    font-size: 12px;
+}
+.planSettings {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 10px 18px;
+    max-width: 680px;
+    margin: 12px 0;
+}
+.planSettings label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+}
+.planSettings input {
+    width: 70px;
+    color: var(--fg);
+    background: var(--chrome);
+    border: 1px solid var(--rule);
+    padding: 4px;
+}
+#modelControls {
+    overflow-x: auto;
+    white-space: nowrap;
+}
+#consolePane {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 320px;
+    min-width: 0;
+    font-size: 12px;
+    --pad: var(--inset);
+}
+#consolePane pre {
+    white-space: pre-wrap;
+    word-break: break-word;
+    font: 13px/1.55 var(--mono);
+    user-select: text;
+    margin: 0;
+}
+#consolePane details {
+    color: var(--dim);
+    padding: 9px var(--pad);
+    border-bottom: 1px solid var(--rule);
+    max-height: 135px;
+    overflow: auto;
+}
+#consolePane summary {
+    cursor: pointer;
+}
+#consolePane details pre {
+    font-size: 12px;
+    margin: 7px 0;
+}
+#requestList {
+    display: flex;
+    gap: 0;
+    overflow-x: auto;
+    flex: none;
+    white-space: nowrap;
+    border-bottom: 1px solid var(--rule);
+}
+#requestList:empty {
+    display: none;
+}
+#requestList button {
+    font-family: var(--mono);
+    padding: 7px var(--pad);
+    border-right: 1px solid var(--rule);
+    color: var(--dim);
+}
+#requestList button[aria-pressed='true'] {
+    background: var(--active);
+    color: var(--fg);
+}
+.consoleBody {
+    display: flex;
+    flex: 1;
+    min-height: 95px;
+    flex-direction: column;
+    overflow: auto;
+}
+#completionOutput {
+    padding: 14px var(--pad);
+    flex: 1;
+    min-height: 42px;
+    overflow: auto;
+    overscroll-behavior: none;
+}
+#completionOutput:empty:before {
+    content: 'Output';
+    color: var(--dim);
+}
+#requestState,
+#requestTiming {
+    padding: 0 var(--pad) 7px;
+    color: var(--dim);
+    font-variant-numeric: tabular-nums;
+}
+#requestTiming:empty {
+    display: none;
+}
+.composer {
+    border-top: 1px solid var(--rule);
+    padding: 10px var(--pad);
+    background: var(--chrome);
+}
+#promptText {
+    font: 13px/1.5 var(--mono);
+    width: 100%;
+    resize: vertical;
+    min-height: 45px;
+    max-height: 170px;
+    padding: 8px;
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    margin-bottom: 7px;
+}
+#promptText:focus,
+.composer input:focus {
+    border-color: var(--accent);
+}
+.composer label {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+}
+.composer input {
+    width: 63px;
+    padding: 4px;
+    border: 1px solid var(--rule);
+    color: var(--fg);
+    background: var(--paper);
+}
+#promptSeed {
+    width: 86px;
+}
+#consoleWarning:not(:empty) {
+    color: #e5a487;
+    padding-bottom: 9px;
+}
+#submitPrompt:not(:disabled),
+#deploymentProcess {
+    color: var(--accent);
+}
+#submitPrompt:not(:disabled) {
+    background: var(--active);
+}

@@ -16,6 +16,26 @@ export function capabilities(version: string, help: string, devices: string): Ru
     return {
         version: build ? build[1] + (build[2] ? ' · ' + build[2] : '') : 'Unknown',
         devices: [...backends],
+        noCache: flag('no-cache-prompt'),
+        noAgent: flag('no-agent'),
+        noProxy: flag('no-ui-mcp-proxy'),
+        privateLaunch:
+            /(?:unix|domain) socket|\.sock\b/i.test(help) &&
+            [
+                'api-key-file',
+                'no-webui',
+                'offline',
+                'alias',
+                'no-slots',
+                'ctx-size',
+                'parallel',
+                'threads',
+                'batch-size',
+                'cache-type-k',
+                'cache-type-v',
+                'gpu-layers',
+                'no-mmproj',
+            ].every(flag),
         context: flag('ctx-size'),
         parallel: flag('parallel'),
         offload: flag('gpu-layers') || flag('n-gpu-layers'),

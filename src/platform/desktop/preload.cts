@@ -9,6 +9,11 @@ ipcRenderer.on('machine:sample', (_, sample, serial) => {
     }
 })
 const api: Bridge = {
+    inference: (command) => ipcRenderer.invoke('inference', command),
+    deployment: (action, id, input) => ipcRenderer.invoke('deployment', action, id, input),
+    onDeployment: (fn) => {
+        ipcRenderer.on('deployment:state', (_, state) => fn(state))
+    },
     models: (action, id) => ipcRenderer.invoke('models', action, id),
     cancelModels: () => ipcRenderer.send('models:cancel'),
     onModelProgress: (fn) => {
