@@ -13,6 +13,7 @@ export function inferenceConsole(api: Bridge) {
         retry = $<HTMLButtonElement>('retryPrompt')
     let prompt = $<HTMLTextAreaElement>('promptText')
     const items: Item[] = []
+    const drafts = new Map<string, string>()
     let active: Item | undefined,
         state: DeploymentState = { phase: 'Stopped', detail: '' },
         epoch = 0,
@@ -55,7 +56,13 @@ export function inferenceConsole(api: Bridge) {
         paint(true)
     }
     function update(row: Item) {
-        row.button.textContent = String(items.indexOf(row) + 1).padStart(2, '0') + '  ' + row.frame.phase
+        row.button.textContent =
+            String(items.filter((i) => i.frame.deployment === row.frame.deployment).indexOf(row) + 1).padStart(
+                2,
+                '0',
+            ) +
+            '  ' +
+            row.frame.phase
         if (row === active) paint()
     }
     async function poll(row: Item) {
@@ -75,6 +82,8 @@ export function inferenceConsole(api: Bridge) {
                 row.frame = reply.frame
             }
             update(row)
+            if (row.frame.ended !== undefined)
+                void api.inference({ action: 'release', deployment: f.deployment, id: f.id }).catch(() => {})
             if (row.frame.ended === undefined) await new Promise((r) => setTimeout(r, 60))
         }
     }
@@ -82,7 +91,7 @@ export function inferenceConsole(api: Bridge) {
         if (pending || state.phase !== 'Ready' || !state.id) return
         const deployment = state.id,
             token = epoch
-        if (items.length >= historyLimit) {
+        if (items.filter((i) => i.frame.deployment === deployment).length >= historyLimit) {
             warning('Clear the console to start a new set of requests.')
             return
         }
@@ -144,14 +153,19 @@ export function inferenceConsole(api: Bridge) {
         prompt = replacement
         bind()
     }
-    function clear() {
+    function clear(all = true) {
         epoch++
         pending = false
-        if (state.id)
+        for (const row of [...items].reverse()) {
+            if (!all && row.frame.deployment !== state.id) continue
+            items.splice(items.indexOf(row), 1)
+            const { deployment, id } = row.frame
             void api
-                .inference({ action: 'clear', deployment: state.id })
-                .catch(() => warning('Desktop unavailable. Stop the deployment before retrying.'))
-        items.length = 0
+                .inference({ action: 'release', deployment, id })
+                .catch(() => warning('Could not release a request.'))
+        }
+        if (all) drafts.clear()
+        else if (state.id) drafts.delete(state.id)
         active = undefined
         history.replaceChildren()
         prompt.value = ''
@@ -171,25 +185,35 @@ export function inferenceConsole(api: Bridge) {
     }
     $('clearPrompts').onclick = () => {
         if (
-            (!pending && !items.some((i) => i.frame.ended == null)) ||
+            (!pending && !items.some((i) => i.frame.deployment === state.id && i.frame.ended == null)) ||
             confirm('Cancel outstanding requests and clear this console?')
         ) {
-            clear()
+            clear(false)
             prompt.focus()
         }
     }
     return {
         hasPending: () => pending || items.some((i) => i.frame.ended == null),
         clear,
+        forget(id: string) {
+            drafts.delete(id)
+            for (let i = items.length - 1; i >= 0; i--) if (items[i].frame.deployment === id) items.splice(i, 1)
+        },
         detach,
         focus: () => prompt.focus(),
         report(next: DeploymentState) {
             const changed = state.id !== next.id
-            if (changed && state.id) {
-                // Preserve unsent edits while dropping the previous model's request history.
-                const draft = prompt.value
-                clear()
-                prompt.value = draft
+            if (changed) {
+                epoch++
+                pending = false
+                if (state.id) drafts.set(state.id, prompt.value)
+                prompt.value = next.id ? (drafts.get(next.id) ?? (state.id ? '' : prompt.value)) : ''
+                detach()
+                const rows = items.filter((i) => i.frame.deployment === next.id)
+                history.replaceChildren(...rows.map((i) => i.button))
+                active = rows.at(-1)
+                for (const i of rows) i.button.setAttribute('aria-pressed', String(i === active))
+                warning()
             }
             if (next.phase === 'Ready' && state.phase !== 'Ready' && next.launch)
                 input('promptTokens').value = String(Math.min(256, next.launch.context - 1))
@@ -216,7 +240,7 @@ export function inferenceConsole(api: Bridge) {
                 : ''
             if (['Stopped', 'Failed'].includes(next.phase)) {
                 for (const item of items)
-                    if (item.frame.ended == null) {
+                    if (item.frame.deployment === next.id && item.frame.ended == null) {
                         item.frame.phase = next.phase === 'Failed' ? 'Failed' : 'Cancelled'
                         item.frame.detail = 'Deployment ended.'
                         item.frame.ended = NaN

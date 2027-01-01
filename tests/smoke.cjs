@@ -309,6 +309,32 @@ app.on('browser-window-created', (_, window) => {
             await click('#clearPrompts')
             assert.equal(await run('document.querySelector("#completionOutput").textContent'), '')
             assert.equal(await run('document.querySelector("#submittedText").textContent'), '')
+            await click('[data-model-pane="chat"]')
+            await run(
+                'document.querySelector("#chatDraft").value="private test";document.querySelector("#chatDraft").dispatchEvent(new Event("input"))',
+            )
+            await click('#chatSend')
+            await wait('document.querySelector("#chatNotice").textContent==="Completed"')
+            assert.equal(await run('document.querySelector("#chatLog img")===null'), true)
+            assert.equal(await run('Object.keys(localStorage).some(k=>k.startsWith("parande.chat."))'), false)
+            await run('window.originalConfirm = window.confirm; window.confirm=()=>true;void 0')
+            await click('[popovertarget="chatOptions"]')
+            await wait('document.querySelector("#chatOptions").matches(":popover-open")')
+            await click('#chatSave')
+            assert.equal(await run('document.querySelector("#chatPrivacy").textContent'), 'Saved locally')
+            assert.equal(
+                await run(
+                    'JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("parande.chat.")))).turns[0].user',
+                ),
+                'private test',
+            )
+            await click('#chatSave')
+            assert.equal(await run('Object.keys(localStorage).some(k=>k.startsWith("parande.chat."))'), false)
+            await run('window.confirm=window.originalConfirm;void 0')
+            await click('#chatDuplicate')
+            assert.equal(await run('document.querySelectorAll("#chatLog article").length'), 1)
+            await click('#chatNew')
+            assert.equal(await run('document.querySelectorAll("#chatLog article").length'), 0)
             requests.close()
             done()
         } catch (error) {

@@ -338,3 +338,72 @@ test('Idle shutdown never interrupts generation and restarts after the last requ
     assert.match(d.state.detail, /Idle limit/)
     assert.equal(d.measurements().at(-1)?.phase, 'Completed')
 })
+
+import { Fleet } from '../src/platform/desktop/fleet.js'
+import { combined, type DeploymentState } from '../src/core/deployment.js'
+test(
+    'Fleet serializes admission, separates keys and socket paths, routes by ID and stops workers independently',
+    unix,
+    async (t) => {
+        const { models, id } = await setup(t)
+        const paths = new Set<string>(),
+            keys = new Set<string>(),
+            summaries: string[] = []
+        const states = new Map<string, DeploymentState>()
+        const fleet = new Fleet(
+            models,
+            async (text) => {
+                summaries.push(text)
+                return true
+            },
+            (s) => states.set(s.id!, s),
+            async (path, key) => {
+                paths.add(path)
+                keys.add(key)
+            },
+        )
+        t.after(() => fleet.stop())
+        async function wait(id: string) {
+            for (let i = 0; i < 300 && states.get(id)?.phase !== 'Ready'; i++) await delay(10)
+            assert.equal(states.get(id)?.phase, 'Ready', states.get(id)?.detail)
+        }
+        const a = fleet.start(id, settings).id!
+        assert.match(fleet.start(id, settings).detail, /transition/)
+        await wait(a)
+        const b = fleet.start(id, settings).id!
+        await wait(b)
+        assert.equal(paths.size, 2)
+        assert.equal(keys.size, 2)
+        assert.notEqual(states.get(a)?.pid, states.get(b)?.pid)
+        assert.match(summaries[1], /Combined \(2\)/)
+        const send = fleet.command({
+            action: 'send',
+            deployment: a,
+            input: { prompt: 'hi', maxTokens: 5, temperature: 0 },
+        })
+        assert.ok('id' in send)
+        assert.ok('error' in fleet.command({ action: 'cancel', deployment: b, id: send.id }))
+        await fleet.stop(a)
+        assert.equal(states.get(a)?.phase, 'Stopped')
+        assert.equal(states.get(b)?.phase, 'Ready')
+        assert.equal(fleet.active, true)
+        await fleet.stop()
+        assert.equal(fleet.active, false)
+    },
+)
+test('Combined admission guards aggregate pressure even for individually valid plans', async () => {
+    const buf = fixture(),
+        m = await inspectGGUF(buf.length, async (p, n) => buf.subarray(p, p + n), new AbortController().signal)
+    const p = plan(settings, m, 4, 8 * 1024 ** 3)
+    const other = {
+        ...p,
+        cacheKnown: true,
+        modelName: 'm',
+        version: 'v',
+        runtimeDigest: 'a',
+        modelDigest: 'b',
+        ramEstimate: [p.low, p.high] as [number, number],
+    }
+    assert.equal(combined(p, [other], 8 * 1024 ** 3, 1).risk, true)
+    assert.throws(() => combined(p, [other], p.low, 4), /physical/)
+})

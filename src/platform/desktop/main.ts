@@ -1,5 +1,5 @@
 import { isPeriod, type Period } from '../../core/machine.js'
-import { Deployment } from './deployment.js'
+import { Fleet } from './fleet.js'
 import { Models } from './models.js'
 import { ModelError } from '../../core/models.js'
 import { Sampling } from './sampling.js'
@@ -155,7 +155,7 @@ else
             },
         })
         let quitting = false
-        const service = new Deployment(
+        const service = new Fleet(
             models,
             async (detail, risk) => {
                 const result = await dialog.showMessageBox(win, {
@@ -175,17 +175,20 @@ else
             },
         )
         handle('inference', (command) => service.command(command))
-        handle('deployment', async (action, id, input) => {
-            if (action === 'start' && !quitting && !approved) service.start(id, input)
-            if (action === 'stop' && id === service.state.id) await service.stop()
+        handle('deployment', async (action, id, input, runtime) => {
+            if (action === 'start' && !quitting && !approved) return service.start(id, input, runtime)
+            if (action === 'stop' && typeof id === 'string') await service.stop(id)
             return service.state
         })
         wc.on('render-process-gone', () => void service.stop())
         wc.on('did-start-loading', () => void service.stop())
         handle('models', async (...args) => {
             const [action, id] = args
-            if (service.active && !['inspect', 'list'].includes(action))
-                return { error: 'Stop the deployment before changing registrations.' }
+            if (
+                service.active &&
+                !['inspect', 'list', 'add', 'runtime', 'homebrew', 'useRuntime'].includes(action)
+            )
+                return { error: 'Stop active deployments before removing or changing files.' }
             if (
                 args.length !== 2 ||
                 typeof action !== 'string' ||
@@ -316,8 +319,8 @@ else
                     !wc.isCrashed() &&
                     dialog.showMessageBoxSync(win, {
                         type: 'warning',
-                        message: 'Stop the local deployment and quit?',
-                        detail: service.state.file || 'Local model',
+                        message: 'Stop all local deployments and quit?',
+                        detail: service.description,
                         buttons: ['Cancel', 'Stop and quit'],
                         defaultId: 0,
                         cancelId: 0,

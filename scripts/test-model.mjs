@@ -96,6 +96,59 @@ async function main() {
                 await delay(10)
             }
         }
+        if ((await ask('Test the chat template, token budget and two synthetic turns? Type yes > ')) === 'yes') {
+            const history = []
+            for (const [prompt, preview] of [
+                ['Reply with the word blue.', true],
+                ['Reply with the word blue.', false],
+                ['What color did you just say?', false],
+            ]) {
+                const response = d.command({
+                    action: 'send',
+                    deployment,
+                    input: {
+                        prompt,
+                        temperature: 0,
+                        maxTokens: 32,
+                        chat: { system: '', history, preview, sliding: false, cache: false },
+                    },
+                })
+                if (!response.id) throw Error(response.error)
+                let output = ''
+                for (;;) {
+                    const { frame } = d.command({
+                        action: 'read',
+                        deployment,
+                        id: response.id,
+                        offset: output.length,
+                    })
+                    if (!frame) throw Error('Chat deployment stopped.')
+                    output += frame.text
+                    if (frame.ended !== undefined) {
+                        if (
+                            frame.phase !== 'Completed' ||
+                            !output.trim() ||
+                            !frame.budget ||
+                            frame.budget.omitted ||
+                            frame.budget.tokens + 32 > context
+                        )
+                            throw Error('Chat check failed. ' + frame.detail)
+                        console.log(
+                            (preview ? 'Preview' : 'Turn ' + (history.length + 1)) +
+                                ' · ' +
+                                frame.budget.tokens +
+                                ' planned input tokens · ' +
+                                output.length +
+                                ' characters',
+                        )
+                        if (!preview) history.push({ user: prompt, assistant: output })
+                        d.command({ action: 'release', deployment, id: response.id })
+                        break
+                    }
+                    await delay(20)
+                }
+            }
+        }
         await d.stop()
         if (d.state.phase !== 'Stopped') throw Error('Cleanup did not finish successfully.')
         console.log('Local inference check passed.')

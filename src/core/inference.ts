@@ -1,5 +1,5 @@
-// Raw completions only. No tools, file references, chat templates or URLs.
-export type Completion = { prompt: string; maxTokens: number; temperature: number; seed?: number }
+import type { Chat, Budget } from './chat.js'
+export type Completion = { chat?: Chat; prompt: string; maxTokens: number; temperature: number; seed?: number }
 export type Phase = 'Waiting' | 'Sent' | 'Streaming' | 'Completed' | 'Cancelled' | 'Timed out' | 'Failed'
 export type Measurement = {
     deployment: string
@@ -14,7 +14,7 @@ export type Measurement = {
     outputTokens?: number
     finish?: string
 }
-export type Frame = Measurement & { offset: number; text: string; detail: string }
+export type Frame = Measurement & { budget?: Budget; offset: number; text: string; detail: string }
 export type Command =
     | { action: 'clear'; deployment: string }
     | { action: 'send'; deployment: string; input: Completion }

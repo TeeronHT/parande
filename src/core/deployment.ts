@@ -15,6 +15,8 @@ export type DeploymentState = {
     detail: string
     pid?: number
     launch?: Settings & {
+        modelId?: string
+        runtimeId?: string
         total: number
         version: string
         modelDigest: string
@@ -61,5 +63,34 @@ export function plan(input: unknown, m: ModelInfo, cores: number, ram: number) {
     const low = base + 256 * 2 ** 20,
         high = base + 1024 ** 3 + Math.ceil(base * 0.15)
     if (!s.layers && m.weightBytes > ram) throw new ModelError('Weights exceed physical RAM for CPU placement.')
-    return Object.freeze({ ...s, total, kv, low, high, risk: !kv || high > ram * 0.8 || s.layers > 0 })
+    return Object.freeze({
+        ...s,
+        total,
+        kv,
+        low,
+        high,
+        overhead: [low - base, high - base],
+        risk: !kv || high > ram * 0.8 || s.layers > 0,
+    })
+}
+
+export function combined(
+    p: ReturnType<typeof plan>,
+    others: NonNullable<DeploymentState['launch']>[],
+    ram: number,
+    cores: number,
+) {
+    const low = others.reduce((a, b) => a + b.ramEstimate[0], p.low)
+    const high = others.reduce((a, b) => a + b.ramEstimate[1], p.high)
+    const threads = others.reduce((a, b) => a + b.threads, p.threads)
+    const unknown = !p.kv || others.some((d) => !d.cacheKnown)
+    if (others.length && low > ram)
+        throw new ModelError('Combined low estimate exceeds physical memory. Stop a deployment first.')
+    return {
+        low,
+        high,
+        threads,
+        unknown,
+        risk: p.risk || unknown || high > ram * 0.8 || threads > cores || others.some((d) => d.layers > 0),
+    }
 }

@@ -7,7 +7,7 @@ import { mkdtemp, chmod, rm, writeFile, lstat } from 'node:fs/promises'
 import { availableParallelism, totalmem } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { basename } from 'node:path'
-import { type DeploymentState, plan } from '../../core/deployment.js'
+import { type DeploymentState, combined, plan } from '../../core/deployment.js'
 import { ModelError } from '../../core/models.js'
 import type { Models } from './models.js'
 import { probeRuntime } from './runtime.js'
@@ -125,10 +125,10 @@ export class Deployment {
     get active() {
         return !!this.controller
     }
-    start(id: string, input: unknown) {
+    start(id: string, input: unknown, runtimeId?: string, others: NonNullable<DeploymentState['launch']>[] = []) {
         if (this.active || typeof id !== 'string' || id.length !== 36) return
         const controller = (this.controller = new AbortController())
-        this.done = this.run(id, input, controller.signal)
+        this.done = this.run(id, input, controller.signal, runtimeId, others)
     }
     async stop() {
         if (this.controller) {
@@ -136,7 +136,13 @@ export class Deployment {
             await this.done
         }
     }
-    private async run(id: string, input: unknown, signal: AbortSignal) {
+    private async run(
+        id: string,
+        input: unknown,
+        signal: AbortSignal,
+        runtimeId: string | undefined,
+        others: NonNullable<DeploymentState['launch']>[],
+    ) {
         const alias = randomUUID(),
             started = Date.now()
         let dir = '',
@@ -164,10 +170,11 @@ export class Deployment {
             if (!['linux', 'darwin'].includes(process.platform))
                 throw new ModelError('Private local deployment requires macOS or Linux.')
             if (this.models.mutating) throw new ModelError('Wait for registration to finish before starting.')
-            const files = await this.models.launchFiles(id, signal)
+            const files = await this.models.launchFiles(id, signal, runtimeId)
             const { model, runtime, info } = files
             file = basename(model.path).replace(/[\p{Cc}\p{Cf}]/gu, '')
             const p = plan(input, info, availableParallelism(), totalmem())
+            const aggregate = combined(p, others, totalmem(), availableParallelism())
             const summary = [
                 'Model  ' + model.path,
                 model.digest,
@@ -183,16 +190,34 @@ export class Deployment {
                     ' · ' +
                     mib(totalmem()) +
                     ' physical RAM',
-                p.risk
+                'Weights ' +
+                    mib(info.weightBytes) +
+                    ' · FP16 KV ' +
+                    (p.kv ? mib(p.kv) : 'unknown') +
+                    ' · buffers and overhead ' +
+                    p.overhead.map(mib).join(' – '),
+                'Combined (' +
+                    (others.length + 1) +
+                    ') ' +
+                    mib(aggregate.low) +
+                    ' – ' +
+                    mib(aggregate.high) +
+                    (aggregate.unknown ? ' plus unknown cache' : '') +
+                    ' · ' +
+                    aggregate.threads +
+                    ' threads / ' +
+                    availableParallelism() +
+                    ' logical CPUs',
+                aggregate.risk
                     ? 'Memory pressure possible. Device capacity and fit are unverified.'
                     : 'This is a rough estimate. Other applications also need memory.',
-                'The runtime can access your files. Parande keeps prompts and output in memory. The runtime may keep its own data.',
+                'The runtime can access your files. Temporary chats stay in memory. Saved chats are local plain text. The runtime may keep its own data.',
                 'Run trusted code as your account. Check flags, start a private Unix socket and generate one test token. Stop after ' +
                     p.idle +
                     ' idle minutes.',
             ].join('\n')
             signal.throwIfAborted()
-            if (!(await this.approve(summary, p.risk))) {
+            if (!(await this.approve(summary, aggregate.risk))) {
                 reason = 'Launch declined.'
                 return
             }
@@ -210,6 +235,8 @@ export class Deployment {
                 throw new ModelError('No supported accelerator was detected.')
             launch = Object.freeze({
                 ...p,
+                modelId: id,
+                runtimeId: runtime.id,
                 modelName: info.name || file,
                 version: report.version,
                 modelDigest: model.digest,

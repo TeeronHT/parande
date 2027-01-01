@@ -11,6 +11,7 @@ export function capabilities(version: string, help: string, devices: string): Ru
     const backends = new Set<string>()
     for (const line of devices.split('\n')) {
         const m = /^\s*((?:Metal|CUDA|Vulkan|ROCm|SYCL|OpenCL|HIP|MUSA|CANN|BLAS|CPU|RPC)\d*)\s*:/i.exec(line)
+        if (/^\s*Metal(?: device)?\s+\d+\s*:/i.test(line) && backends.size < 32) backends.add('Metal')
         if (m && backends.size < 32) backends.add(m[1])
     }
     return {

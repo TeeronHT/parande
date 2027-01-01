@@ -10,7 +10,7 @@ ipcRenderer.on('machine:sample', (_, sample, serial) => {
 })
 const api: Bridge = {
     inference: (command) => ipcRenderer.invoke('inference', command),
-    deployment: (action, id, input) => ipcRenderer.invoke('deployment', action, id, input),
+    deployment: (action, id, input, runtimeId) => ipcRenderer.invoke('deployment', action, id, input, runtimeId),
     onDeployment: (fn) => {
         ipcRenderer.on('deployment:state', (_, state) => fn(state))
     },

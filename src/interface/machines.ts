@@ -94,8 +94,14 @@ export function machineView() {
         ageTimer = 0
     let sample: MachineSample | undefined, chosen: ProcessRow | undefined
     let workerPID: number | undefined
+    const workers = new Map<string, number>()
     api?.onDeployment((state) => {
-        if (workerPID !== state.pid) workerPID = undefined
+        if (!state.id) return
+        if (state.pid) workers.set(state.id, state.pid)
+        else {
+            if (workerPID === workers.get(state.id)) workerPID = undefined
+            workers.delete(state.id)
+        }
     })
     let visible: ProcessRow[] = []
     let order: 'cpu' | 'resident' | 'footprint' | 'pid' | 'name' = 'cpu',

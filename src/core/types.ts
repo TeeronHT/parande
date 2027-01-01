@@ -21,6 +21,7 @@ export interface Bridge extends Files {
         action: 'state' | 'start' | 'stop',
         id?: string,
         input?: import('./deployment.js').Settings,
+        runtimeId?: string,
     ): Promise<import('./deployment.js').DeploymentState>
     onDeployment(fn: (state: import('./deployment.js').DeploymentState) => void): void
     models(

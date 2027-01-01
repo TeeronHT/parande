@@ -1,7 +1,7 @@
 {
   "name": "parande",
   "productName": "Parande",
-  "version": "0.7.3",
+  "version": "0.7.5",
   "private": true,
   "type": "module",
   "main": "build/src/platform/desktop/main.js",

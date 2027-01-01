@@ -16,7 +16,12 @@ import {
 import { probeRuntime } from './runtime.js'
 
 type RecordFile = { id: string; path: string; stamp: string; bytes: number; digest: string }
-type Store = { version: 1; models: RecordFile[]; runtime?: RecordFile & { info: RuntimeInfo } }
+type Store = {
+    version: 1
+    others?: (RecordFile & { info: RuntimeInfo })[]
+    models: RecordFile[]
+    runtime?: RecordFile & { info: RuntimeInfo }
+}
 type Hooks = {
     choose: (runtime: boolean) => Promise<string | undefined>
     approve: (path: string, digest: string) => Promise<boolean>
@@ -87,6 +92,12 @@ export class Models {
                 const s: Store = JSON.parse((await readAt(f, 0, stat.size)).toString('utf8'))
                 if (
                     s.version !== 1 ||
+                    (s.others !== undefined &&
+                        (!Array.isArray(s.others) ||
+                            s.others.length > 15 ||
+                            !s.runtime ||
+                            !s.others.every((r) => validRecord(r) && validRuntime(r.info)) ||
+                            new Set([s.runtime, ...s.others].map((r) => r.id)).size !== s.others.length + 1)) ||
                     !Array.isArray(s.models) ||
                     s.models.length > 128 ||
                     !s.models.every(validRecord) ||
@@ -153,18 +164,18 @@ export class Models {
     private async catalog(s: Store): Promise<Catalog> {
         const models: Registration[] = []
         for (const m of s.models) models.push(await this.describe(m))
-        const runtime = s.runtime
-        let report: Catalog['runtime']
-        if (runtime) {
+        const runtimes: NonNullable<Catalog['runtimes']> = []
+        for (const runtime of s.runtime ? [s.runtime, ...(s.others ?? [])] : []) {
             const { version, devices, parallel, context, server, offload } = runtime.info
-            report = {
+            runtimes.push({
                 ...(await this.describe(runtime)),
                 info: { version, devices, parallel, context, server, offload },
-            }
+            })
         }
         return {
             models,
-            runtime: report,
+            runtime: runtimes[0],
+            runtimes,
             ram: totalmem(),
             cores: availableParallelism(),
             arch: process.arch,
@@ -189,10 +200,13 @@ export class Models {
         signal.throwIfAborted()
         return hash.digest('hex')
     }
-    async launchFiles(id: string, signal: AbortSignal) {
+    async launchFiles(id: string, signal: AbortSignal, runtimeId?: string) {
         const s = await this.load()
         const model = s.models.find((m) => m.id === id),
-            runtime = s.runtime
+            runtime =
+                runtimeId === undefined || runtimeId === s.runtime?.id
+                    ? s.runtime
+                    : s.others?.find((r) => r.id === runtimeId)
         check(model && runtime, 'Register a model and a trusted runtime first.')
         const verify = async () => {
             for (const r of [model, runtime]) {
@@ -255,21 +269,51 @@ export class Models {
     ): Promise<CatalogResult> {
         const s = await this.load()
         const registry = async () => ({ catalog: await this.catalog(s) })
+        if (action === 'useRuntime') {
+            const next = s.others?.find((r) => r.id === id)
+            check(next && s.runtime, 'Unknown runtime.')
+            s.others = [s.runtime, ...s.others!.filter((r) => r !== next)]
+            s.runtime = next
+            await this.save(s, signal)
+            return registry()
+        }
         const old = s.models.find((m) => m.id === id)
         const needsID = ['inspect', 'rescan', 'locate', 'forget'].includes(action)
         check(needsID ? !!old : id === undefined, 'Invalid model registration.')
         if (action === 'list') return registry()
         if (action === 'removeRuntime' || action === 'clear' || action === 'forget') {
-            if (action === 'removeRuntime' || action === 'clear') delete s.runtime
+            if (action === 'clear') {
+                delete s.runtime
+                delete s.others
+            }
+            if (action === 'removeRuntime') {
+                s.runtime = s.others?.shift()
+                if (!s.runtime) delete s.others
+            }
             if (action === 'clear') s.models = []
             if (action === 'forget') s.models = s.models.filter((m) => m !== old)
             await this.save(s, signal)
             return registry()
         }
-        check(['add', 'inspect', 'rescan', 'locate', 'runtime'].includes(action), 'Unknown model action.')
-        const runtime = action === 'runtime'
+        check(
+            ['add', 'inspect', 'rescan', 'locate', 'runtime', 'homebrew'].includes(action),
+            'Unknown model action.',
+        )
+        const runtime = action === 'runtime' || action === 'homebrew'
         const pick = runtime || action === 'locate' || action === 'add'
-        const selected = pick ? await this.hooks.choose(runtime) : old?.path
+        let found: string | undefined
+        if (action === 'homebrew') {
+            check(process.platform === 'darwin', 'Homebrew discovery requires macOS.')
+            for (const base of ['/opt/homebrew', '/usr/local']) {
+                const actual = await realpath(base + '/bin/llama-server').catch(() => undefined)
+                if (actual?.startsWith(base + '/Cellar/llama.cpp/') && basename(actual) === 'llama-server') {
+                    found = actual
+                    break
+                }
+            }
+            check(found, 'No standard Homebrew installation found. Choose the executable manually.')
+        }
+        const selected = found ?? (pick ? await this.hooks.choose(runtime) : old?.path)
         if (!selected) return registry()
         signal.throwIfAborted()
         check(
@@ -318,11 +362,16 @@ export class Models {
             await verify()
             const record = { id: old?.id ?? randomUUID(), path, bytes: size, digest, stamp: current }
             if (runtime) {
+                const entries = s.runtime ? [s.runtime, ...(s.others ?? [])] : []
+                const same = entries.find((r) => r.path === path)
+                check(same || entries.length < 16, 'Forget a runtime before adding another.')
+                if (same) record.id = same.id
                 if (!(await this.hooks.approve(path, digest))) return registry()
                 await verify()
                 this.hooks.progress({ stage: 'Probing runtime', percent: 100 })
                 const report = await this.probe(path, signal, verify)
                 await verify()
+                s.others = entries.filter((r) => r !== same)
                 s.runtime = { ...record, info: report }
             } else {
                 if (action === 'locate')

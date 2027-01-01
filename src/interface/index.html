@@ -113,6 +113,13 @@
                         <div id="deploymentBar" class="modelActions" hidden>
                             <span id="deploymentLabel" role="status"></span
                             ><button id="deploymentProcess" hidden></button
+                            ><button
+                                id="duplicateDeployment"
+                                hidden
+                                title="Launch another instance with these settings"
+                            >
+                                Duplicate</button
+                            ><button id="restartDeployment" hidden>Restart</button
                             ><button id="stopDeployment">Stop</button>
                         </div>
                         <div id="modelTask" hidden>
@@ -125,11 +132,97 @@
                             <button data-model-pane="summary">Overview</button>
                             <button data-model-pane="tensors">Tensors</button>
                             <button data-model-pane="runtime">Runtime</button>
-                            <button data-model-pane="console">Console</button>
+                            <button data-model-pane="console">Completion</button
+                            ><button data-model-pane="chat">Chat</button>
                             <span class="fill"></span>
                             <button id="modelRefresh" data-icon="refresh" title="Refresh registrations"></button>
                         </div>
                         <div id="modelContent" tabindex="0"></div>
+                        <section id="chatPane" aria-label="Conversation" hidden>
+                            <div class="modelActions">
+                                <input id="chatTitle" aria-label="Conversation title" maxlength="80" />
+                                <span id="chatPrivacy"></span
+                                ><button popovertarget="chatInspection">Context</button><span class="fill"></span>
+                                <button id="chatNew">+ New</button
+                                ><button popovertarget="chatOptions" aria-label="Conversation actions">•••</button>
+                                <div id="chatOptions" popover>
+                                    <button id="chatDuplicate">Duplicate</button>
+                                    <button id="chatSave">Save locally</button
+                                    ><button id="chatMarkdown" title="Export Markdown">Export MD</button
+                                    ><button id="chatJson" title="Export JSON">JSON</button
+                                    ><button id="chatDelete">Delete</button>
+                                </div>
+                            </div>
+                            <div id="chatInspection" popover>
+                                <h3>Context and instructions</h3>
+                                <textarea
+                                    id="chatSystem"
+                                    aria-label="System instructions"
+                                    placeholder="Optional system instructions"
+                                    maxlength="8192"
+                                    spellcheck="false"
+                                ></textarea>
+                                <div class="modelActions">
+                                    <label
+                                        >History
+                                        <select id="chatPolicy">
+                                            <option>Sliding</option>
+                                            <option>Strict</option>
+                                            <option>Manual</option>
+                                        </select></label
+                                    >
+                                    <label
+                                        title="Ask the runtime to reuse matching prefixes in memory. Support varies."
+                                        ><input type="checkbox" id="chatCache" /> Request prefix reuse</label
+                                    >
+                                    <button id="chatPreview">Preview input</button>
+                                </div>
+                                <p>
+                                    Sliding omits oldest complete pairs to fit. Strict requires all complete pairs.
+                                    Manual includes checked pairs. Preview uses the runtime template and tokenizer.
+                                    Actual counts may differ.
+                                </p>
+                                <pre id="chatFormatted"></pre>
+                            </div>
+                            <div id="chatLog" tabindex="0"></div>
+                            <div id="chatFooter">
+                                <div class="modelActions">
+                                    <span id="chatNotice" role="status"></span><span class="fill"></span
+                                    ><span id="chatCapacity"></span>
+                                </div>
+                                <textarea
+                                    id="chatDraft"
+                                    spellcheck="false"
+                                    placeholder="Message" title="⌘ or Ctrl + Enter to send"
+                                    aria-label="Message"
+                                    maxlength="32768"
+                                ></textarea>
+                                <div class="modelActions">
+                                    <button popovertarget="samplingSettings">Sampling</button>
+                                    <div id="samplingSettings" popover>
+                                        <label
+                                            >Tokens
+                                            <input type="number" id="chatTokens" min="1" max="4096" value="256"
+                                        /></label>
+                                        <label
+                                            >Temperature
+                                            <input
+                                                type="number"
+                                                id="chatTemp"
+                                                min="0"
+                                                max="2"
+                                                step="0.1"
+                                                value="0.7"
+                                        /></label>
+                                        <label
+                                            >Seed <input type="number" id="chatSeed" min="0" placeholder="Auto"
+                                        /></label>
+                                    </div>
+                                    <span class="fill"></span><button id="chatCancel">Cancel</button
+                                    ><button id="chatSend">Send</button>
+                                </div>
+                            </div>
+                        </section>
                         <section id="consolePane" aria-label="Inference console" hidden>
                             <details class="consolePlan">
                                 <summary id="activePlan">No active plan</summary>

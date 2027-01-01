@@ -35,6 +35,7 @@ export type Registration = {
 }
 export type Catalog = {
     models: Registration[]
+    runtimes?: (Registration & { info: RuntimeInfo })[]
     runtime?: Registration & { info: RuntimeInfo }
     ram: number
     cores: number
@@ -42,7 +43,17 @@ export type Catalog = {
     platform: string
 }
 export type CatalogAction =
-    'list' | 'add' | 'inspect' | 'rescan' | 'locate' | 'forget' | 'runtime' | 'removeRuntime' | 'clear'
+    | 'list'
+    | 'add'
+    | 'inspect'
+    | 'rescan'
+    | 'locate'
+    | 'forget'
+    | 'runtime'
+    | 'homebrew'
+    | 'useRuntime'
+    | 'removeRuntime'
+    | 'clear'
 export type CatalogResult = { catalog: Catalog; id?: string; info?: ModelInfo }
 export type ModelProgress = {
     stage: 'Reading metadata' | 'Hashing model' | 'Checking runtime' | 'Probing runtime'

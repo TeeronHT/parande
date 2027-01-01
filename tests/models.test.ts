@@ -263,3 +263,31 @@ esac
         assert.equal(info.context, false)
     },
 )
+
+test('Legacy single runtime survives adding, selecting and forgetting a second trusted executable', async (t) => {
+    const { root, app, hooks, select } = await setup(t)
+    const file = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server'
+    const open = () =>
+        new Models(app, { ...hooks, approve: async () => true }, async () =>
+            capabilities('version: 1', '', 'Metal device 0: private details'),
+        )
+    const first = open(),
+        model = (await first.run('add')).id!
+    for (const d of [root, join(root, 'b')]) await writeFile(join(d, file), 'file' + d, { mode: 0o700 })
+    select(join(root, file))
+    const a = (await first.run('runtime')).catalog.runtime!
+    assert.deepEqual(a.info.devices, ['Metal'])
+    const path = join(app, 'models.json')
+    const old = JSON.parse(await readFile(path, 'utf8'))
+    delete old.others
+    await writeFile(path, JSON.stringify(old))
+    select(join(root, 'b', file))
+    const b = (await open().run('runtime')).catalog.runtime!
+    const both = (await open().run('useRuntime', a.id)).catalog
+    assert.equal(both.runtimes?.length, 2)
+    assert.equal(both.runtime?.id, a.id)
+    assert.ok(!JSON.stringify(both).includes(root))
+    assert.equal((await open().launchFiles(model, new AbortController().signal, b.id)).runtime.digest, b.digest)
+    assert.equal((await open().run('removeRuntime')).catalog.runtime?.id, b.id)
+    await assert.rejects(open().launchFiles(model, new AbortController().signal, a.id))
+})

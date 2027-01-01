@@ -1,5 +1,6 @@
+import { chatView } from './chat.js'
 import { inferenceConsole } from './console.js'
-import { plan, limits, type Settings, type DeploymentState } from '../core/deployment.js'
+import { combined, plan, limits, type Settings, type DeploymentState } from '../core/deployment.js'
 import type { Catalog, CatalogAction, ModelInfo, Registration } from '../core/models.js'
 import { $, el, icon } from './dom.js'
 import { bytes } from './resources.js'
@@ -21,16 +22,56 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
     const page = $('modelsPage'),
         content = $('modelContent'),
         api = window.parande
+    const chat = api ? chatView(api, updateTree) : undefined
     const consoleView = api ? inferenceConsole(api) : undefined
     const drafts = new Map<string, Settings>()
     let current: DeploymentState = { phase: 'Stopped', detail: '' }
     let ticker = 0
     const running = () => !['Stopped', 'Failed'].includes(current.phase)
+    const fleet = new Map<string, DeploymentState>()
+    const folded = new Set<string>()
+    const alive = () => [...fleet.values()].filter((d) => !['Stopped', 'Failed'].includes(d.phase))
+    const launching = () => alive().length >= 4 || alive().some((d) => d.phase !== 'Ready')
+    let refreshEstimate = () => {}
+    function receive(state: DeploymentState) {
+        if (!state.id) {
+            if (!fleet.size) report(state)
+            return
+        }
+        const previous = fleet.get(state.id)
+        fleet.set(state.id, state)
+        if (!previous || current.id === state.id) report(state)
+        if (previous?.phase !== state.phase) {
+            while (fleet.size > 12) {
+                const old = [...fleet.values()].find(
+                    (d) => d.id !== current.id && ['Stopped', 'Failed'].includes(d.phase),
+                )
+                if (!old) break
+                fleet.delete(old.id!)
+                consoleView?.forget(old.id!)
+            }
+            refreshEstimate()
+            updateTree()
+        }
+    }
+    async function launch(model: string, runtime: string, settings: Settings, replace?: string) {
+        if (!api) return
+        try {
+            if (replace) await api.deployment('stop', replace)
+            const result = await api.deployment('start', model, settings, runtime)
+            if (!result.id) message(result.detail || 'Unable to launch.')
+        } catch {
+            message('Could not confirm launch. Check deployment status.')
+        } finally {
+            refreshEstimate()
+        }
+    }
     function report(state: DeploymentState) {
         const changed = current.phase !== state.phase
         current = state
         if (changed && pane === 'runtime' && !page.hidden) draw()
         consoleView?.report(state)
+        chat?.report(state)
         if (pane === 'console')
             $('modelTitle').textContent = state.launch?.modelName || state.file || 'Inference console'
         const worker = $('deploymentProcess')
@@ -44,22 +85,49 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
         const badge = $('deploymentStatus'),
             stop = $<HTMLButtonElement>('stopDeployment')
         $('deploymentBar').hidden = !state.id
+        const restart = $('restartDeployment'),
+            duplicate = $('duplicateDeployment')
+        const l = state.launch
+        restart.hidden = duplicate.hidden =
+            !l?.modelId || !l.runtimeId || !['Ready', 'Stopped', 'Failed'].includes(state.phase)
+        const repeat = (replace: boolean) => {
+            if (!l?.modelId || !l.runtimeId) return
+            if (
+                replace &&
+                active &&
+                !confirm('Stop this deployment and request a new launch? Active requests will end.')
+            )
+                return
+            const { threads, slots, context, batch, idle, layers } = l
+            void launch(
+                l.modelId,
+                l.runtimeId,
+                { threads, slots, context, batch, idle, layers },
+                replace && active ? state.id : undefined,
+            )
+        }
+        restart.onclick = () => repeat(true)
+        duplicate.onclick = () => repeat(false)
         stop.hidden = !active
         stop.disabled = state.phase === 'Stopping'
-        badge.hidden = !active && state.phase !== 'Failed'
-        badge.textContent = 'Model · ' + state.phase
+        badge.hidden = !alive().length && !active && state.phase !== 'Failed'
+        badge.textContent =
+            alive().length > 1 || (!active && alive().length)
+                ? alive().length + ' deployments'
+                : 'Model · ' + state.phase
+        $('deploymentLabel').title = [state.file, state.phase, state.detail].filter(Boolean).join(' · ')
         badge.title = [state.file, state.detail].filter(Boolean).join(' · ')
         function paint() {
             const elapsed =
                 active && state.started ? Math.max(0, Math.floor((Date.now() - state.started) / 1000)) + 's' : ''
             $('deploymentLabel').textContent = [
-                state.file,
+                state.file ? state.file + ' · ' + state.id?.slice(0, 5) : '',
                 state.phase,
                 elapsed,
                 state.phase === 'Ready'
                     ? (state.running ?? 0) + ' active · ' + (state.waiting ?? 0) + ' queued'
                     : '',
-                state.detail,
+                state.phase === 'Ready' || state.detail === state.phase + '.' ? '' : state.detail,
             ]
                 .filter(Boolean)
                 .join(' · ')
@@ -68,10 +136,10 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
         paint()
         if (active) ticker = window.setInterval(paint, 1000)
         const start = document.querySelector<HTMLButtonElement>('#runModel')
-        if (start) start.disabled = active || start.dataset.valid !== 'true'
+        if (start) start.disabled = launching() || start.dataset.valid !== 'true'
     }
-    api?.onDeployment(report)
-    api?.deployment('state').then(report)
+    api?.onDeployment(receive)
+    api?.deployment('state').then(receive)
     $('stopDeployment').onclick = () => void api?.deployment('stop', current.id)
     const panes = Array.from(page.querySelectorAll<HTMLButtonElement>('[data-model-pane]'))
     let catalog: Catalog | undefined, info: ModelInfo | undefined, selected: string | undefined
@@ -133,7 +201,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
                 if (!chosen()) selected = undefined
                 if (pane === 'tensors') pane = 'summary'
             }
-            if (action === 'runtime') pane = 'runtime'
+            if (['runtime', 'homebrew', 'useRuntime'].includes(action)) pane = 'runtime'
             if (action === 'clear') pane = 'summary'
             draw()
             updateTree()
@@ -163,7 +231,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
     $('modelRefresh').onclick = () => void run('list')
     $('addModel').onclick = () => void run('add')
     function switchPane(next: string) {
-        if (busy && next !== 'console' && pane !== 'console') return
+        if (busy && !['console', 'chat'].includes(next) && !['console', 'chat'].includes(pane)) return
         pane = next
         draw()
         updateTree()
@@ -189,7 +257,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
         const r = catalog?.runtime
         const panel = section('Local runtime')
         const pick = button(
-            r ? 'Check or replace runtime' : 'Choose llama-server',
+            r ? 'Add or recheck runtime' : 'Choose llama-server',
             () => void run('runtime'),
             'chooseRuntime',
         )
@@ -200,6 +268,25 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
                 'Select a trusted llama-server executable. Parande asks for approval before running checks. These checks do not start a deployment.',
             ),
         )
+        if (catalog?.platform === 'darwin')
+            panel.append(actions(button('Find Homebrew llama-server', () => void run('homebrew'))))
+        for (const other of catalog?.runtimes ?? []) {
+            if (other.id !== r?.id)
+                panel.append(
+                    actions(
+                        el(
+                            'code',
+                            '',
+                            other.info.version +
+                                ' · ' +
+                                other.digest.slice(0, 10) +
+                                ' · ' +
+                                stateText[other.state],
+                        ),
+                        button('Select', () => void run('useRuntime', other.id)),
+                    ),
+                )
+        }
         if (!r) {
             panel.append(actions(pick))
             return
@@ -226,7 +313,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
             ),
         )
         if (ok) {
-            const live = current.phase === 'Ready' && current.launch?.runtimeDigest === r.digest
+            const live = alive().some((d) => d.phase === 'Ready' && d.launch?.runtimeDigest === r.digest)
             const flag = (yes: boolean) => (yes ? 'Advertised' : 'Unknown')
             const capabilities = section('Runtime capabilities')
             capabilities.append(
@@ -380,12 +467,9 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
             start = button(
                 'Run',
                 () => {
-                    if (!api || running()) return
+                    if (!api || launching()) return
                     start.disabled = true
-                    void api.deployment('start', r.id, settings).catch(() => {
-                        message('Could not confirm launch. Check deployment status.')
-                        start.disabled = false
-                    })
+                    void launch(r.id, c.runtime!.id, { ...settings })
                 },
                 'runModel',
             )
@@ -395,6 +479,12 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
             summary.textContent = ''
             try {
                 const p = plan(settings, m, c.cores, c.ram)
+                const all = combined(
+                    p,
+                    alive().flatMap((d) => (d.launch ? [d.launch] : [])),
+                    c.ram,
+                    c.cores,
+                )
                 start.dataset.valid = 'true'
                 summary.textContent =
                     (p.layers ? p.layers + ' GPU layers' : 'CPU') +
@@ -417,12 +507,23 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
                     ' – ' +
                     bytes(p.high) +
                     (p.kv ? '' : ' plus cache') +
-                    ' including approximate overhead. ' +
-                    (p.risk ? 'Check memory pressure before starting.' : 'Actual use may vary.')
+                    ' · buffers and overhead ' +
+                    p.overhead.map((n) => bytes(n)).join(' – ') +
+                    ' · Combined ' +
+                    bytes(all.low) +
+                    ' – ' +
+                    bytes(all.high) +
+                    (all.unknown ? ' plus unknown cache' : '') +
+                    ' / ' +
+                    bytes(c.ram) +
+                    ' RAM · ' +
+                    all.threads +
+                    ' threads. ' +
+                    (all.risk ? 'Review placement and memory pressure.' : 'Estimates only.')
             } catch (e) {
                 note.textContent = (e as Error).message
             }
-            start.disabled = running() || start.dataset.valid !== 'true'
+            start.disabled = launching() || start.dataset.valid !== 'true'
         }
         for (const k of Object.keys(settings) as (keyof Settings)[]) {
             const label = el('label', '', labels[k]),
@@ -439,7 +540,91 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
             label.append(input)
             grid.append(label)
         }
+        refreshEstimate = preview
         preview()
+        const key = 'parande.plans.v1.' + r.digest
+        const name = el('input', 'presetInput')
+        name.placeholder = 'Preset name'
+        name.maxLength = 48
+        name.setAttribute('aria-label', 'Preset name')
+        const presets = el('select', 'presetInput')
+        presets.setAttribute('aria-label', 'Launch preset')
+        type Preset = { name: string; settings: Settings; runtime: string }
+        let plans: Preset[] = []
+        try {
+            const list = JSON.parse(localStorage.getItem(key) ?? '[]')
+            if (
+                !Array.isArray(list) ||
+                list.length > 32 ||
+                list.some((v) => !v || typeof v.name !== 'string' || typeof v.runtime !== 'string' || !v.settings)
+            )
+                throw Error()
+            plans = list
+        } catch {
+            message('Unreadable presets left untouched.')
+            box.append(summary, details, note, actions(start))
+            return
+        }
+        function renderPlans() {
+            presets.replaceChildren(new Option('Load preset', ''))
+            plans.forEach((p, i) => presets.add(new Option(p.name, String(i))))
+        }
+        function save(list: Preset[]) {
+            try {
+                localStorage.setItem(key, JSON.stringify(list))
+                plans = list
+                renderPlans()
+                message('')
+            } catch {
+                message('Could not save presets.')
+            }
+        }
+        renderPlans()
+        presets.onchange = () => {
+            if (!presets.value) return
+            const p = plans[+presets.value]
+            try {
+                plan(p.settings, m, c.cores, c.ram)
+            } catch {
+                message('Preset exceeds model or host limits.')
+                return
+            }
+            if (!c.runtimes?.some((d) => d.id === p.runtime && d.state === 'current')) {
+                message('Check the runtime used by this preset.')
+                return
+            }
+            Object.assign(settings, p.settings)
+            name.value = p.name
+            grid.querySelectorAll('input').forEach(
+                (field, i) => (field.value = String(Object.values(settings)[i])),
+            )
+            preview()
+            if (c.runtime?.id !== p.runtime) void run('useRuntime', p.runtime)
+        }
+        details.append(
+            actions(
+                presets,
+                name,
+                button('Save preset', () => {
+                    const title = name.value.trim()
+                    if (!title || start.dataset.valid !== 'true') {
+                        message('Enter a preset name and valid settings.')
+                        return
+                    }
+                    const rest = plans.filter((p) => p.name !== title)
+                    if (rest.length === plans.length && rest.length >= 32) {
+                        message('Remove an existing preset first.')
+                        return
+                    }
+                    if (rest.length !== plans.length && !confirm('Replace this preset?')) return
+                    save([...rest, { name: title, settings: { ...settings }, runtime: c.runtime!.id }])
+                }),
+                button('Remove', () => {
+                    if (presets.value && confirm('Remove this preset?'))
+                        save(plans.filter((_, i) => i !== +presets.value))
+                }),
+            ),
+        )
         box.append(
             summary,
             details,
@@ -560,9 +745,12 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
         }
     }
     function draw() {
+        refreshEstimate = () => {}
         const r = chosen()
-        const isConsole = pane === 'console'
-        $('consolePane').hidden = !isConsole
+        const isConsole = pane === 'console' || pane === 'chat'
+        if (pane !== 'chat') chat?.closeOptions()
+        $('chatPane').hidden = pane !== 'chat'
+        $('consolePane').hidden = pane !== 'console'
         content.hidden = isConsole
         $('modelRefresh').hidden = isConsole
         $('addModel').hidden = isConsole
@@ -573,7 +761,9 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
               : info?.name || r?.file || 'Local models'
         $('modelTitle').textContent = $('modelTitle').title = title
         $('modelSub').textContent = isConsole
-            ? 'Raw completion · Each request is independent · Session only'
+            ? pane === 'chat'
+                ? 'Conversation · Local'
+                : 'Raw completion · Independent requests'
             : pane === 'runtime'
               ? 'Local · llama.cpp'
               : info
@@ -601,6 +791,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
         else library()
     }
     function hide() {
+        chat?.closeOptions()
         consoleView?.detach()
         page.hidden = true
         clearInterval(timer)
@@ -624,10 +815,8 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
         refresh,
         canClose() {
             return (
-                !consoleView?.hasPending() ||
-                confirm(
-                    'Closing Models cancels pending requests and clears the console. The runtime will stay open. Continue?',
-                )
+                (!consoleView?.hasPending() && !chat?.pending()) ||
+                confirm('Cancel pending requests and clear raw completions? Chats and deployments stay open.')
             )
         },
         console() {
@@ -644,6 +833,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
             selected = undefined
             search = ''
             pane = 'summary'
+            chat?.cancelAll()
             consoleView?.clear()
             message('')
             task.hidden = true
@@ -651,6 +841,10 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
             $('modelTitle').textContent = $('modelTitle').title = $('modelSub').textContent = ''
         },
         focus() {
+            if (pane === 'chat') {
+                chat?.focus()
+                return
+            }
             if (pane === 'console') {
                 consoleView?.focus()
                 return
@@ -677,9 +871,56 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
                     switchPane('summary')
                 }
             })
-            entry('Console', pane === 'console', 'term', () => switchPane('console'))
-            entry('Runtime', pane === 'runtime', 'term', () => switchPane('runtime'))
-            root.append(el('div', 'row group', 'Registered · ' + (catalog?.models.length ?? 0)))
+            function group(name: string, count: number) {
+                const open = !folded.has(name)
+                const header = button((open ? '⌄  ' : '›  ') + name + ' · ' + count, () => {
+                    if (open) folded.add(name)
+                    else folded.delete(name)
+                    updateTree()
+                })
+                header.className = 'row group'
+                header.setAttribute('aria-expanded', String(open))
+                root.append(header)
+                return open
+            }
+            if (group('Deployments', alive().length)) {
+                for (const d of [...fleet.values()].reverse()) {
+                    const item = entry(
+                        d.id!.slice(0, 5) + ' · ' + (d.file || 'Local'),
+                        current.id === d.id,
+                        'term',
+                        () => {
+                            report(d)
+                            switchPane(pane === 'chat' ? 'chat' : 'console')
+                        },
+                    )
+                    item.append(el('small', '', d.phase))
+                    item.title = d.file + ' · ' + d.id + ' · ' + d.detail
+                }
+                if (!fleet.size) entry('Run from overview', false, 'plus', () => switchPane('summary'))
+            }
+            if (chat && group('Conversations', chat.threads.length)) {
+                for (const t of chat.threads)
+                    entry(t.title, pane === 'chat' && chat.active() === t, 'note', () => {
+                        chat.choose(t)
+                        switchPane('chat')
+                        chat.focus()
+                    })
+            }
+            if (group('Runtimes', catalog?.runtimes?.length ?? 0)) {
+                for (const rt of catalog?.runtimes ?? [])
+                    entry(
+                        rt.info.version + ' · ' + rt.digest.slice(0, 8),
+                        pane === 'runtime' && catalog?.runtime?.id === rt.id,
+                        'term',
+                        () => {
+                            if (catalog?.runtime?.id === rt.id) switchPane('runtime')
+                            else void run('useRuntime', rt.id)
+                        },
+                    )
+                if (!catalog?.runtime) entry('Choose runtime', false, 'plus', () => switchPane('runtime'))
+            }
+            if (!group('Models', catalog?.models.length ?? 0)) return
             for (const r of catalog?.models ?? []) {
                 const item = entry(
                     r.file,

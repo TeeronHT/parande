@@ -1,3 +1,5 @@
+import { validateChat, fitChat, type Budget } from '../../core/chat.js'
+import { templateReader } from './template.js'
 import { request, type RequestOptions, type ClientRequest } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { ModelError } from '../../core/models.js'
@@ -12,11 +14,22 @@ import {
 
 type Usage = Pick<Measurement, 'inputTokens' | 'outputTokens' | 'finish'>
 type Emit = (text: string) => void
-export type Generate = (input: Completion, emit: Emit, signal: AbortSignal) => Promise<Usage>
+export type Generate = (
+    input: Completion,
+    emit: Emit,
+    signal: AbortSignal,
+    context?: number,
+    budget?: (b: Budget) => void,
+) => Promise<Usage>
 const invalid = () => new ModelError('Invalid or incomplete response from the model.')
 const count = (x: unknown) => (typeof x === 'number' && Number.isSafeInteger(x) && x >= 0 ? x : undefined)
 // SSE events may straddle network chunks, UTF-8 characters and CRLF boundaries.
-export async function parseStream(chunks: AsyncIterable<Uint8Array>, emit: Emit, limit: number): Promise<Usage> {
+export async function parseStream(
+    chunks: AsyncIterable<Uint8Array>,
+    emit: Emit,
+    limit: number,
+    chat = false,
+): Promise<Usage> {
     const decoder = new TextDecoder('utf-8', { fatal: true })
     const usage: Usage = {}
     let buffer = '',
@@ -52,6 +65,18 @@ export async function parseStream(chunks: AsyncIterable<Uint8Array>, emit: Emit,
             return false
         }
         if (choice.index != null && choice.index !== 0) throw invalid()
+        if (chat) {
+            const delta = choice.delta
+            if (
+                !delta ||
+                typeof delta !== 'object' ||
+                delta.tool_calls ||
+                delta.function_call ||
+                (delta.role && delta.role !== 'assistant')
+            )
+                throw invalid()
+            choice.text = delta.content ?? ''
+        }
         if (typeof choice.text !== 'string') throw invalid()
         if (choice.finish_reason != null) {
             if (!['stop', 'length', 'content_filter'].includes(choice.finish_reason)) throw invalid()
@@ -96,22 +121,38 @@ export function generator(
     verify: () => Promise<void>,
     open: (options: RequestOptions) => ClientRequest = request,
 ): Generate {
-    return async (input, emit, signal) => {
+    return async (input, emit, signal, context, budget) => {
+        let messages
+        if (input.chat) {
+            if (!context) throw invalid()
+            const result = await fitChat(
+                input.chat,
+                input.prompt,
+                context - input.maxTokens,
+                templateReader(socketPath, key, verify, open, signal),
+            )
+            budget?.({ tokens: result.tokens, omitted: result.omitted })
+            if (input.chat.preview) {
+                emit(result.formatted)
+                return { inputTokens: result.tokens }
+            }
+            messages = result.messages
+        }
         await verify()
         signal.throwIfAborted()
         const payload = JSON.stringify({
             model,
-            prompt: input.prompt,
+            ...(messages ? { messages } : { prompt: input.prompt }),
             max_tokens: input.maxTokens,
             temperature: input.temperature,
             seed: input.seed,
             stream: true,
             stream_options: { include_usage: true },
-            cache_prompt: false,
+            cache_prompt: input.chat?.cache ?? false,
         })
         const req = open({
             socketPath,
-            path: '/v1/completions',
+            path: messages ? '/v1/chat/completions' : '/v1/completions',
             method: 'POST',
             agent: false,
             signal,
@@ -134,7 +175,7 @@ export function generator(
                         : 'Runtime rejected the request.',
                 )
             if (!/^text\/event-stream(?:;|$)/i.test(response.headers['content-type'] ?? '')) throw invalid()
-            return await parseStream(response, emit, input.maxTokens)
+            return await parseStream(response, emit, input.maxTokens, !!messages)
         } finally {
             req.destroy()
         }
@@ -143,6 +184,7 @@ export function generator(
 
 type Job = {
     metric: Measurement
+    budget?: Budget
     input?: Completion
     text: string
     detail: string
@@ -168,7 +210,13 @@ function validated(value: unknown, context: number): Completion {
         (c.seed !== undefined && (!Number.isInteger(c.seed) || c.seed < 0 || c.seed > 2147483647))
     )
         throw new ModelError('Invalid temperature or seed.')
-    return { prompt: c.prompt, maxTokens: c.maxTokens, temperature: c.temperature, seed: c.seed }
+    return {
+        ...(c.chat === undefined ? {} : { chat: validateChat(c.chat) }),
+        prompt: c.prompt,
+        maxTokens: c.maxTokens,
+        temperature: c.temperature,
+        seed: c.seed,
+    }
 }
 export class Requests {
     private jobs = new Map<string, Job>()
@@ -231,6 +279,10 @@ export class Requests {
                     }
                 },
                 job.controller.signal,
+                this.context,
+                (b) => {
+                    job.budget = b
+                },
             )
             if (m.ended === undefined) {
                 Object.assign(m, usage)
@@ -301,7 +353,13 @@ export class Requests {
             c.offset <= job.text.length
         ) {
             return {
-                frame: { ...job.metric, offset: c.offset, text: job.text.slice(c.offset), detail: job.detail },
+                frame: {
+                    ...job.metric,
+                    ...(job.budget ? { budget: job.budget } : {}),
+                    offset: c.offset,
+                    text: job.text.slice(c.offset),
+                    detail: job.detail,
+                },
             }
         }
         if (c.action === 'cancel' || c.action === 'release') {
