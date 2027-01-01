@@ -93,11 +93,11 @@ Host CPU covers all logical CPUs. In the process table 100% means one logical CP
 
 Processes are visible within OS permissions. Names can reveal private activity. The monitor keeps a rolling five minutes in memory and has no export, remote access or process controls. Close the tab to clear it. The browser has no live machine access.
 
-On macOS the build tries to compile a small read-only helper with Apple’s clang and system frameworks. If it fails, the app uses basic OS counters and the system process listing. Run `npm run validate:metrics` for a short CPU and RSS check with a 32 MiB allocation in the test process. It prints only its own measurements. For platform coverage and the longer Mac check, see the [M6 through M8 plan](docs/parande-m6-m8.md).
+On macOS the build tries to compile a small read-only helper with Apple’s clang and system frameworks. If it fails, the app uses basic OS counters and the system process listing. Run `npm run validate:metrics` for a short CPU and RSS check with a 32 MiB allocation in the test process. It prints only its own measurements.
 
 For a quick check on a Mac, open a disposable file, type an edit, and run `yes > /dev/null` in Parande’s terminal. Select Machines, filter for `yes` and check the CPU column. Click the terminal and press Control-C to stop the job. Return to the file and undo the edit.
 
-Run `npm run test:overhead` for a short desktop check with a temporary profile. It tests the monitor while live, paused, under load and closed. The [validation record](docs/validation.md) describes the readings and remaining platform checks.
+Run `npm run test:overhead` for a short desktop check with a temporary profile. It tests the monitor while live, paused, under load and closed.
 
 ### Models
 
@@ -116,5 +116,3 @@ Desktop notes and recovery copies use IndexedDB in the Parande Desktop profile. 
 The desktop profile also contains models.json once you register a file. It records local paths, file identities, fingerprints and the last runtime check in plain text. Keep this file private. The model registry is separate from the notebook and workspace.
 
 Browser notes belong to the browser profile and origin, including the port. Browser and desktop data are separate. Clearing site data removes browser notes and drafts. Neither storage area is an encrypted backup. Keep separate copies of important work.
-
-The current limits and remaining parity work are in [ROADMAP.md](ROADMAP.md).
