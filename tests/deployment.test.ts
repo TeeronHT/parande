@@ -407,3 +407,120 @@ test('Combined admission guards aggregate pressure even for individually valid p
     assert.equal(combined(p, [other], 8 * 1024 ** 3, 1).risk, true)
     assert.throws(() => combined(p, [other], p.low, 4), /physical/)
 })
+
+test(
+    'Stop and restart reuse the approved plan with fresh credentials and tolerate a re-registered model',
+    unix,
+    async (t) => {
+        const { models, id } = await setup(t)
+        const states = new Map<string, DeploymentState>(),
+            keys = new Set<string>(),
+            paths = new Set<string>()
+        let approvals = 0
+        const fleet = new Fleet(
+            models,
+            async () => {
+                approvals++
+                return true
+            },
+            (s) => states.set(s.id!, s),
+            async (socket, key) => {
+                keys.add(key)
+                paths.add(socket)
+            },
+        )
+        t.after(() => fleet.stop())
+        async function ready(id: string) {
+            for (let i = 0; i < 300 && states.get(id)?.phase !== 'Ready'; i++) await delay(10)
+            assert.equal(states.get(id)?.phase, 'Ready', states.get(id)?.detail)
+            return states.get(id)!
+        }
+        const first = await ready(fleet.start(id, settings).id!)
+        await fleet.stop(first.id)
+        const pending = fleet.restart(first.id!)
+        assert.equal((await fleet.restart(first.id!)).phase, 'Failed')
+        const second = await ready((await pending).id!)
+        assert.equal(second.replaces, first.id)
+        assert.deepEqual(second.launch, first.launch)
+        assert.equal((await fleet.restart(first.id!)).id, undefined)
+        const third = await ready((await fleet.restart(second.id!)).id!)
+        assert.equal(states.get(second.id!)?.phase, 'Stopped')
+        await fleet.stop(third.id)
+        await models.run('forget', id)
+        assert.match((await fleet.restart(third.id!)).detail, /Model registration/)
+        assert.equal(states.size, 3)
+        const newId = (await models.run('add')).id
+        const fourth = await ready((await fleet.restart(third.id!)).id!)
+        assert.equal(fourth.launch?.modelId, newId)
+        assert.equal(approvals, 4)
+        assert.equal(keys.size, 4)
+        assert.equal(paths.size, 4)
+        const cancelled = fleet.restart(fourth.id!)
+        await fleet.stop()
+        assert.equal((await cancelled).id, undefined)
+        assert.equal(fleet.active, false)
+    },
+)
+
+test('Restart refuses a changed executable before stopping a healthy worker', unix, async (t) => {
+    const { models, id, runtime } = await setup(t)
+    let approvals = 0
+    const fleet = new Fleet(
+        models,
+        async () => {
+            approvals++
+            return true
+        },
+        () => {},
+        async () => {},
+    )
+    t.after(() => fleet.stop())
+    const run = fleet.start(id, settings).id!
+    for (let i = 0; i < 300 && fleet.state.phase !== 'Ready'; i++) await delay(10)
+    assert.equal(fleet.state.phase, 'Ready')
+    const pid = fleet.state.pid
+    await writeFile(runtime, '#!/bin/sh\nexit 1\n')
+    const result = await fleet.restart(run)
+    assert.equal(result.id, undefined)
+    assert.match(result.detail, /changed/)
+    assert.equal(fleet.state.pid, pid)
+    assert.equal(fleet.state.phase, 'Ready')
+    assert.equal(approvals, 1)
+    assert.equal(fleet.tracking, true)
+    await fleet.stop()
+    assert.equal(fleet.tracking, false)
+})
+
+test(
+    'Metrics stay with the selected worker and never contain prompt text or registration paths',
+    unix,
+    async (t) => {
+        const { models, id } = await setup(t)
+        const fleet = new Fleet(
+            models,
+            async () => true,
+            () => {},
+            async () => {},
+        )
+        t.after(() => fleet.stop())
+        const run = fleet.start(id, settings).id!
+        for (let i = 0; i < 300 && fleet.state.phase !== 'Ready'; i++) await delay(10)
+        assert.equal(fleet.state.phase, 'Ready')
+        const send = (prompt: string) =>
+            fleet.command({ action: 'send', deployment: run, input: { prompt, maxTokens: 5, temperature: 0 } })
+        assert.ok('error' in send(''))
+        assert.ok('id' in send('private request'))
+        await fleet.stop(run)
+        const t1 = fleet.metrics(run)!
+        assert.equal(t1.requests.length, 1)
+        assert.equal(t1.rejected, 1)
+        assert.equal(t1.phases.at(-1)?.phase, 'Stopped')
+        assert.doesNotMatch(JSON.stringify(t1), /private request|gguf|llama-server|tmp|sha256|digest/i)
+        const next = await fleet.restart(run)
+        assert.ok(next.id)
+        assert.equal(fleet.metrics(next.id)?.previous, run)
+        assert.equal(fleet.metrics(next.id)?.requests.length, 0)
+        assert.deepEqual(fleet.metrics(run), t1)
+        assert.equal(fleet.metrics('other'), null)
+    },
+)

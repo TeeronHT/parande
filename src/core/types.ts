@@ -16,9 +16,10 @@ export type Change = {
 }
 export type Changed = { updates: Entry[]; removed: string[]; created?: Entry }
 export interface Bridge extends Files {
+    inferenceMetrics(id: string): Promise<import('../observability/inference.js').Trace | null>
     inference(command: import('./inference.js').Command): Promise<import('./inference.js').Reply>
     deployment(
-        action: 'state' | 'start' | 'stop',
+        action: 'state' | 'start' | 'stop' | 'restart',
         id?: string,
         input?: import('./deployment.js').Settings,
         runtimeId?: string,

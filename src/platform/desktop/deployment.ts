@@ -75,14 +75,20 @@ export async function ready(socket: string, key: string, alias: string, signal: 
 async function waitReady(socket: string, key: string, alias: string, signal: AbortSignal) {
     for (;;) {
         await delay(250, undefined, { signal })
-        const stat = await lstat(socket).catch(() => undefined)
+        const stat = await lstat(socket, { bigint: true }).catch(() => undefined)
         if (!stat) continue
-        if (!stat.isSocket() || stat.uid !== process.getuid?.()) throw new ModelError('Unexpected local endpoint.')
+        if (!stat.isSocket() || Number(stat.uid) !== process.getuid?.())
+            throw new ModelError('Unexpected local endpoint.')
         // The containing directory is already private. Avoid following a swapped symlink with chmod.
         try {
             if (await ready(socket, key, alias, signal)) {
                 const checked = await lstat(socket, { bigint: true })
-                if (!checked.isSocket() || Number(checked.ino) !== stat.ino || Number(checked.dev) !== stat.dev)
+                if (
+                    !checked.isSocket() ||
+                    checked.uid !== stat.uid ||
+                    checked.ino !== stat.ino ||
+                    checked.dev !== stat.dev
+                )
                     throw new ModelError('Endpoint changed during verification.')
                 return checked
             }
@@ -121,6 +127,8 @@ export class Deployment {
         private timeout = 180000,
         private connect = generator,
         private minute = 60000,
+        private previous?: DeploymentState,
+        private observe?: (event: Measurement) => void,
     ) {}
     get active() {
         return !!this.controller
@@ -146,18 +154,19 @@ export class Deployment {
         const alias = randomUUID(),
             started = Date.now()
         let dir = '',
-            file = '',
+            file = this.previous?.file ?? '',
             child: ChildProcess | undefined,
             exit: Promise<void> | undefined,
             failed = false,
             reason = 'Stopped.'
         this.events = []
-        let launch: DeploymentState['launch']
+        let launch = this.previous?.launch
         const update = (phase: DeploymentState['phase'], detail: string) => {
             this.state = {
                 phase,
                 detail,
                 id: alias,
+                replaces: this.previous?.id,
                 file,
                 started,
                 launch,
@@ -172,6 +181,8 @@ export class Deployment {
             if (this.models.mutating) throw new ModelError('Wait for registration to finish before starting.')
             const files = await this.models.launchFiles(id, signal, runtimeId)
             const { model, runtime, info } = files
+            if (launch && (model.digest !== launch.modelDigest || runtime.digest !== launch.runtimeDigest))
+                throw new ModelError('Registration changed during restart. Review the launch in Overview.')
             file = basename(model.path).replace(/[\p{Cc}\p{Cf}]/gu, '')
             const p = plan(input, info, availableParallelism(), totalmem())
             const aggregate = combined(p, others, totalmem(), availableParallelism())
@@ -211,6 +222,7 @@ export class Deployment {
                 aggregate.risk
                     ? 'Memory pressure possible. Device capacity and fit are unverified.'
                     : 'This is a rough estimate. Other applications also need memory.',
+                'Worker CPU and memory are sampled while Parande is visible. Metrics stay in memory.',
                 'The runtime can access your files. Temporary chats stay in memory. Saved chats are local plain text. The runtime may keep its own data.',
                 'Run trusted code as your account. Check flags, start a private Unix socket and generate one test token. Stop after ' +
                     p.idle +
@@ -358,6 +370,7 @@ export class Deployment {
                 activity,
                 120000,
                 (event) => {
+                    this.observe?.(event)
                     this.events.push(event)
                     if (this.events.length > 256) this.events.shift()
                 },

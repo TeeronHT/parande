@@ -130,19 +130,12 @@ export function chatView(api: Bridge, tree: () => void) {
         $('chatPrivacy').textContent = saved.has(current.id) ? 'Saved locally' : 'Temporary'
         $('chatCapacity').textContent =
             state.phase === 'Ready'
-                ? String(state.launch?.context ?? '—') + ' context per slot'
+                ? (state.launch?.context?.toLocaleString() ?? '—') + ' tokens per slot'
                 : 'Select a ready deployment'
     }
     function draw() {
         log.replaceChildren()
-        if (!current.turns.length)
-            log.append(
-                el(
-                    'p',
-                    'chatEmpty',
-                    'Start a conversation. Only selected messages and your system instructions go to the local model.',
-                ),
-            )
+        if (!current.turns.length) log.append(el('p', 'chatEmpty', 'Send a message to start a chat.'))
         current.turns.forEach((x, i) => {
             const row = el('article'),
                 bar = el('div', 'modelActions', 'You')
@@ -178,7 +171,10 @@ export function chatView(api: Bridge, tree: () => void) {
                 render(body, x.assistant)
             }
             const metrics = el('details', 'turnMetrics')
-            metrics.append(el('summary', '', x.phase + ' · Request details'), el('small', '', x.stats || x.phase))
+            metrics.append(
+                el('summary', '', x.phase === 'Completed' ? 'Request details' : x.phase),
+                el('small', '', x.stats || x.phase),
+            )
             row.append(bar, el('div', 'chatText', x.user), response, body, metrics)
             log.append(row)
         })

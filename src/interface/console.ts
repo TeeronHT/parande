@@ -41,7 +41,7 @@ export function inferenceConsole(api: Bridge) {
         $('requestTiming').textContent = f
             ? [
                   'Wait ' + ms(f.sent == null ? undefined : f.sent - f.queued),
-                  'First text ' + ms(f.first == null ? undefined : f.first - f.queued),
+                  'First text ' + ms(f.first == null || f.sent == null ? undefined : f.first - f.sent),
                   'Total ' + ms(f.ended == null ? undefined : f.ended - f.queued),
                   'Tokens in / out  ' + (f.inputTokens ?? '—') + ' / ' + (f.outputTokens ?? '—'),
               ].join('   ·   ')
@@ -195,6 +195,11 @@ export function inferenceConsole(api: Bridge) {
     return {
         hasPending: () => pending || items.some((i) => i.frame.ended == null),
         clear,
+        replace(previous: string, next: string) {
+            const draft = state.id === previous ? prompt.value : drafts.get(previous)
+            if (draft) drafts.set(next, draft)
+            this.forget(previous)
+        },
         forget(id: string) {
             drafts.delete(id)
             for (let i = items.length - 1; i >= 0; i--) if (items[i].frame.deployment === id) items.splice(i, 1)
@@ -206,7 +211,7 @@ export function inferenceConsole(api: Bridge) {
             if (changed) {
                 epoch++
                 pending = false
-                if (state.id) drafts.set(state.id, prompt.value)
+                if (state.id && next.replaces !== state.id) drafts.set(state.id, prompt.value)
                 prompt.value = next.id ? (drafts.get(next.id) ?? (state.id ? '' : prompt.value)) : ''
                 detach()
                 const rows = items.filter((i) => i.frame.deployment === next.id)

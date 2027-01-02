@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
-import { Deployment } from '../build/src/platform/desktop/deployment.js'
+import { Fleet } from '../build/src/platform/desktop/fleet.js'
 import { Models } from '../build/src/platform/desktop/models.js'
 
 async function main() {
@@ -35,13 +35,17 @@ async function main() {
         },
         progress: () => {},
     })
-    const d = new Deployment(
+    let last
+    const d = new Fleet(
         models,
         async (detail) => {
             console.log(detail)
-            return (await ask('Start the server and run three synthetic prompts? Type yes > ')) === 'yes'
+            return (await ask('Approve this private test launch? Type yes > ')) === 'yes'
         },
-        (s) => console.log(s.phase + ' · ' + s.detail),
+        (s) => {
+            if (last?.phase !== s.phase || last?.detail !== s.detail) console.log(s.phase + ' · ' + s.detail)
+            last = s
+        },
     )
     const cancel = () => {
         interrupted = true
@@ -57,7 +61,7 @@ async function main() {
         const check = await models.run('runtime')
         if (interrupted || !check.catalog.runtime) throw Error('Cancelled.')
         const context = Math.min(2048, model.info.context ?? 2048)
-        d.start(model.id, {
+        const launch = d.start(model.id, {
             threads: Math.min(4, check.catalog.cores),
             batch: Math.min(context, 256),
             layers: 0,
@@ -65,6 +69,7 @@ async function main() {
             slots: 1,
             idle: 5,
         })
+        if (!launch.id) throw Error(launch.detail)
         while (d.active && d.state.phase !== 'Ready') await delay(50)
         if (!d.active || interrupted) throw Error('Deployment unavailable.')
         const deployment = d.state.id
@@ -149,8 +154,51 @@ async function main() {
                 }
             }
         }
-        await d.stop()
-        if (d.state.phase !== 'Stopped') throw Error('Cleanup did not finish successfully.')
+        const original = d.state.launch
+        await d.stop(deployment)
+        if (last.phase !== 'Stopped' || d.active) throw Error('Cleanup did not finish successfully.')
+        const trace = d.metrics(deployment)
+        if (
+            !trace ||
+            trace.requests
+                .slice(0, 3)
+                .map((r) => r.phase)
+                .join(',') !== 'Completed,Cancelled,Completed' ||
+            trace.requests.some((r) => r.ended == null || 'text' in r || 'prompt' in r)
+        )
+            throw Error('Unexpected run history.')
+        if ((await ask('Restart the stopped deployment and verify a fresh request? Type yes > ')) === 'yes') {
+            const next = await d.restart(deployment)
+            if (!next.id || next.id === deployment || next.replaces !== deployment)
+                throw Error(next.detail || 'Restart failed.')
+            while (d.active && d.state.phase !== 'Ready') await delay(50)
+            if (
+                !d.active ||
+                interrupted ||
+                d.state.launch.modelDigest !== original.modelDigest ||
+                d.state.launch.runtimeDigest !== original.runtimeDigest
+            )
+                throw Error('Restart verification failed.')
+            const req = d.command({
+                action: 'send',
+                deployment: next.id,
+                input: { prompt: 'The largest ocean on Earth is', temperature: 0, maxTokens: 8 },
+            })
+            if (!req.id) throw Error(req.error)
+            while (true) {
+                const { frame } = d.command({ action: 'read', deployment: next.id, id: req.id, offset: 0 })
+                if (!frame) throw Error('Restarted deployment unavailable.')
+                if (frame.ended != null) {
+                    if (frame.phase !== 'Completed' || !frame.text) throw Error('Restarted request failed.')
+                    break
+                }
+                await delay(20)
+            }
+            await d.stop(next.id)
+            if (d.active || last.phase !== 'Stopped' || d.metrics(next.id)?.requests.length !== 1)
+                throw Error('Restart cleanup failed.')
+            console.log('Stop, restart and isolated request history passed.')
+        }
         console.log('Local inference check passed.')
     } finally {
         await d.stop()

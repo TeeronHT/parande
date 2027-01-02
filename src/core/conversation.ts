@@ -65,7 +65,7 @@ export function timing(f: Frame) {
         f.detail,
         f.budget ? `${f.budget.tokens} planned · ${f.budget.omitted} older pairs omitted` : '',
         'Wait ' + ms(f.sent == null ? undefined : f.sent - f.queued),
-        'First text ' + ms(f.first == null ? undefined : f.first - f.queued),
+        'First text ' + ms(f.first == null || f.sent == null ? undefined : f.first - f.sent),
         'Total ' + ms(f.ended == null ? undefined : f.ended - f.queued),
         `Tokens ${f.inputTokens ?? '—'} in / ${f.outputTokens ?? '—'} out`,
         duration && f.outputTokens

@@ -134,22 +134,29 @@
                             <button data-model-pane="runtime">Runtime</button>
                             <button data-model-pane="console">Completion</button
                             ><button data-model-pane="chat">Chat</button>
+                            <button data-model-pane="metrics">Metrics</button>
                             <span class="fill"></span>
                             <button id="modelRefresh" data-icon="refresh" title="Refresh registrations"></button>
                         </div>
                         <div id="modelContent" tabindex="0"></div>
+                        <section
+                            id="inferenceMetrics"
+                            aria-label="Inference metrics"
+                            tabindex="-1"
+                            hidden
+                        ></section>
                         <section id="chatPane" aria-label="Conversation" hidden>
                             <div class="modelActions">
                                 <input id="chatTitle" aria-label="Conversation title" maxlength="80" />
                                 <span id="chatPrivacy"></span
                                 ><button popovertarget="chatInspection">Context</button><span class="fill"></span>
-                                <button id="chatNew">+ New</button
+                                <button id="chatNew" title="New chat" data-icon="plus">New</button
                                 ><button popovertarget="chatOptions" aria-label="Conversation actions">•••</button>
                                 <div id="chatOptions" popover>
                                     <button id="chatDuplicate">Duplicate</button>
                                     <button id="chatSave">Save locally</button
-                                    ><button id="chatMarkdown" title="Export Markdown">Export MD</button
-                                    ><button id="chatJson" title="Export JSON">JSON</button
+                                    ><button id="chatMarkdown" title="Export Markdown">Export Markdown</button
+                                    ><button id="chatJson" title="Export JSON">Export JSON</button
                                     ><button id="chatDelete">Delete</button>
                                 </div>
                             </div>
@@ -173,14 +180,13 @@
                                     >
                                     <label
                                         title="Ask the runtime to reuse matching prefixes in memory. Support varies."
-                                        ><input type="checkbox" id="chatCache" /> Request prefix reuse</label
+                                        ><input type="checkbox" id="chatCache" /> Reuse prompt prefix</label
                                     >
                                     <button id="chatPreview">Preview input</button>
                                 </div>
                                 <p>
-                                    Sliding omits oldest complete pairs to fit. Strict requires all complete pairs.
-                                    Manual includes checked pairs. Preview uses the runtime template and tokenizer.
-                                    Actual counts may differ.
+                                    Sliding drops older turns as needed. Strict keeps every complete turn. Manual
+                                    sends only checked turns.
                                 </p>
                                 <pre id="chatFormatted"></pre>
                             </div>
@@ -193,7 +199,8 @@
                                 <textarea
                                     id="chatDraft"
                                     spellcheck="false"
-                                    placeholder="Message" title="⌘ or Ctrl + Enter to send"
+                                    placeholder="Message"
+                                    title="⌘ or Ctrl + Enter to send"
                                     aria-label="Message"
                                     maxlength="32768"
                                 ></textarea>

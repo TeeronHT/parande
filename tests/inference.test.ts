@@ -210,3 +210,35 @@ test('Clear is atomic with waiting jobs, and does not start a cancelled prompt',
     assert.ok('error' in q.command({ action: 'read', deployment: 'local', id: first, offset: 0 }))
     q.close()
 })
+
+test('Optional server timings and cache counts are bounded and never inferred', async () => {
+    const metrics = (cached_tokens: number, predicted_ms: number) =>
+        parseStream(
+            pieces(
+                delta('hi') +
+                    event({
+                        choices: [],
+                        usage: {
+                            prompt_tokens: 8,
+                            completion_tokens: 2,
+                            prompt_tokens_details: { cached_tokens },
+                        },
+                        timings: { prompt_ms: 30, predicted_ms, predicted_n: 2 },
+                    }) +
+                    end,
+            ),
+            () => {},
+            4,
+        )
+    assert.deepEqual(await metrics(5, 20), {
+        inputTokens: 8,
+        outputTokens: 2,
+        cached: 5,
+        promptMs: 30,
+        decodeMs: 20,
+        decoded: 2,
+    })
+    const invalid = await metrics(9, -10)
+    assert.equal(invalid.cached, undefined)
+    assert.equal(invalid.decodeMs, undefined)
+})

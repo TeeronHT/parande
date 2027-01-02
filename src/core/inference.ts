@@ -13,6 +13,15 @@ export type Measurement = {
     inputTokens?: number
     outputTokens?: number
     finish?: string
+    kind?: 'Chat' | 'Completion' | 'Preview'
+    planned?: number
+    omitted?: number
+    maxTokens?: number
+    cacheRequested?: boolean
+    cached?: number
+    promptMs?: number
+    decodeMs?: number
+    decoded?: number
 }
 export type Frame = Measurement & { budget?: Budget; offset: number; text: string; detail: string }
 export type Command =

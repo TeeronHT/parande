@@ -200,6 +200,35 @@ export class Models {
         signal.throwIfAborted()
         return hash.digest('hex')
     }
+    // A registration can be removed and added again while a worker is stopped.
+    // Only recover a missing ID by an unambiguous match on the original bytes.
+    async resolveRestart(plan: NonNullable<import('../../core/deployment.js').DeploymentState['launch']>) {
+        const s = await this.load()
+        const match = (records: RecordFile[], id: string | undefined, digest: string) => {
+            const old = records.find((r) => r.id === id)
+            if (old) return old.digest === digest ? old.id : undefined
+            const same = records.filter((r) => r.digest === digest)
+            return same.length === 1 ? same[0].id : undefined
+        }
+        const model = match(s.models, plan.modelId, plan.modelDigest)
+        const runtime = match(
+            s.runtime ? [s.runtime, ...(s.others ?? [])] : [],
+            plan.runtimeId,
+            plan.runtimeDigest,
+        )
+        check(model, 'Model registration changed. Select the model in Overview.')
+        check(runtime, 'Runtime registration changed. Check Runtime settings.')
+        for (const record of [
+            s.models.find((m) => m.id === model)!,
+            [s.runtime, ...(s.others ?? [])].find((r) => r?.id === runtime)!,
+        ]) {
+            check(
+                (await this.describe(record)).state === 'current',
+                'A launch file changed or moved. Recheck it before restarting.',
+            )
+        }
+        return { model, runtime }
+    }
     async launchFiles(id: string, signal: AbortSignal, runtimeId?: string) {
         const s = await this.load()
         const model = s.models.find((m) => m.id === id),

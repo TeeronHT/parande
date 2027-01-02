@@ -10,6 +10,7 @@ export type Settings = {
 export type DeploymentState = {
     phase: 'Stopped' | 'Validating' | 'Starting' | 'Loading' | 'Ready' | 'Stopping' | 'Failed'
     id?: string
+    replaces?: string
     file?: string
     started?: number
     detail: string

@@ -12,7 +12,10 @@ import {
     type Reply,
 } from '../../core/inference.js'
 
-type Usage = Pick<Measurement, 'inputTokens' | 'outputTokens' | 'finish'>
+type Usage = Pick<
+    Measurement,
+    'inputTokens' | 'outputTokens' | 'finish' | 'cached' | 'promptMs' | 'decodeMs' | 'decoded'
+>
 type Emit = (text: string) => void
 export type Generate = (
     input: Completion,
@@ -54,9 +57,18 @@ export async function parseStream(
             throw invalid()
         }
         if (!parsed || parsed.error || !Array.isArray(parsed.choices) || parsed.choices.length > 1) throw invalid()
+        const timings = parsed.timings
+        if (timings) {
+            const valid = (x: number) => Number.isFinite(x) && x >= 0 && x <= 3600000
+            if (valid(timings.prompt_ms)) usage.promptMs = timings.prompt_ms
+            if (valid(timings.predicted_ms)) usage.decodeMs = timings.predicted_ms
+            if ((count(timings.predicted_n) ?? Infinity) <= limit) usage.decoded = timings.predicted_n
+        }
         if (parsed.usage) {
             usage.inputTokens = count(parsed.usage.prompt_tokens)
             usage.outputTokens = count(parsed.usage.completion_tokens)
+            const cached = count(parsed.usage.prompt_tokens_details?.cached_tokens)
+            if (cached != null && usage.inputTokens != null && cached <= usage.inputTokens) usage.cached = cached
             if ((usage.outputTokens ?? 0) > limit) throw invalid()
         }
         const choice = parsed.choices[0]
@@ -281,7 +293,11 @@ export class Requests {
                 job.controller.signal,
                 this.context,
                 (b) => {
+                    if (m.ended != null) return
                     job.budget = b
+                    m.planned = b.tokens
+                    m.omitted = b.omitted
+                    this.record(job)
                 },
             )
             if (m.ended === undefined) {
@@ -327,7 +343,15 @@ export class Requests {
                 text: '',
                 detail: '',
                 controller: new AbortController(),
-                metric: { deployment: this.deployment, id, queued: performance.now(), phase: 'Waiting' },
+                metric: {
+                    deployment: this.deployment,
+                    id,
+                    queued: performance.now(),
+                    phase: 'Waiting',
+                    kind: input.chat ? (input.chat.preview ? 'Preview' : 'Chat') : 'Completion',
+                    maxTokens: input.maxTokens,
+                    cacheRequested: input.chat?.cache ?? false,
+                },
                 timer: setTimeout(() => {
                     this.finish(
                         job,

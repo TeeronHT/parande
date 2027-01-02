@@ -14,7 +14,7 @@ export class Sampling {
     private next = 0
     private id = randomUUID()
     constructor(
-        private send: (s: MachineEvent) => void,
+        private send: (s: MachineEvent, started: number) => void,
         private read: typeof collect = collect,
         private ready = () => true,
     ) {}
@@ -36,18 +36,19 @@ export class Sampling {
         }
         if (performance.now() < this.next) return
         const request = (this.request = new AbortController())
-        this.next = performance.now() + 800
+        const started = performance.now()
+        this.next = started + 800
         const skipped = this.dropped
         this.dropped = 0
         try {
             const snapshot = await this.read(request.signal, this.session)
             if (request.signal.aborted) return
-            this.send(project(this.id, snapshot, this.previous, period, skipped))
+            this.send(project(this.id, snapshot, this.previous, period, skipped), started)
             this.previous = snapshot
         } catch {
             if (!request.signal.aborted) {
                 this.previous = undefined
-                this.send(null)
+                this.send(null, started)
             }
         } finally {
             this.request = undefined

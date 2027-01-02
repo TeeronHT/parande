@@ -1,3 +1,4 @@
+import { inferenceMetrics } from './inferenceMetrics.js'
 import { chatView } from './chat.js'
 import { inferenceConsole } from './console.js'
 import { combined, plan, limits, type Settings, type DeploymentState } from '../core/deployment.js'
@@ -22,6 +23,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
     const page = $('modelsPage'),
         content = $('modelContent'),
         api = window.parande
+    const metrics = api ? inferenceMetrics(api) : undefined
     const chat = api ? chatView(api, updateTree) : undefined
     const consoleView = api ? inferenceConsole(api) : undefined
     const drafts = new Map<string, Settings>()
@@ -38,6 +40,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
             if (!fleet.size) report(state)
             return
         }
+        if (state.replaces && fleet.delete(state.replaces)) consoleView?.replace(state.replaces, state.id)
         const previous = fleet.get(state.id)
         fleet.set(state.id, state)
         if (!previous || current.id === state.id) report(state)
@@ -54,10 +57,10 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
             updateTree()
         }
     }
-    async function launch(model: string, runtime: string, settings: Settings, replace?: string) {
+    async function launch(model: string, runtime: string, settings: Settings) {
         if (!api) return
         try {
-            if (replace) await api.deployment('stop', replace)
+            message('')
             const result = await api.deployment('start', model, settings, runtime)
             if (!result.id) message(result.detail || 'Unable to launch.')
         } catch {
@@ -69,6 +72,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
     function report(state: DeploymentState) {
         const changed = current.phase !== state.phase
         current = state
+        if (pane === 'metrics' && !page.hidden) metrics?.(true, current.id)
         if (changed && pane === 'runtime' && !page.hidden) draw()
         consoleView?.report(state)
         chat?.report(state)
@@ -76,7 +80,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
             $('modelTitle').textContent = state.launch?.modelName || state.file || 'Inference console'
         const worker = $('deploymentProcess')
         worker.hidden = !state.pid
-        worker.textContent = state.pid ? 'PID ' + state.pid + ' ↗' : ''
+        worker.textContent = state.pid ? 'PID ' + state.pid : ''
         worker.title = 'Inspect this process in Machines'
         worker.onclick = () => {
             if (state.pid) inspect(state.pid)
@@ -85,6 +89,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
         const badge = $('deploymentStatus'),
             stop = $<HTMLButtonElement>('stopDeployment')
         $('deploymentBar').hidden = !state.id
+        $('deploymentBar').dataset.phase = state.phase
         const restart = $('restartDeployment'),
             duplicate = $('duplicateDeployment')
         const l = state.launch
@@ -92,19 +97,19 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
             !l?.modelId || !l.runtimeId || !['Ready', 'Stopped', 'Failed'].includes(state.phase)
         const repeat = (replace: boolean) => {
             if (!l?.modelId || !l.runtimeId) return
-            if (
-                replace &&
-                active &&
-                !confirm('Stop this deployment and request a new launch? Active requests will end.')
-            )
+            if (replace && active && !confirm('Restart this deployment? Active requests will end.')) return
+            if (replace && state.id && api) {
+                message('')
+                void api
+                    .deployment('restart', state.id)
+                    .then((result) => {
+                        if (!result.id) message(result.detail || 'Unable to restart.')
+                    })
+                    .catch(() => message('Could not confirm restart.'))
                 return
+            }
             const { threads, slots, context, batch, idle, layers } = l
-            void launch(
-                l.modelId,
-                l.runtimeId,
-                { threads, slots, context, batch, idle, layers },
-                replace && active ? state.id : undefined,
-            )
+            void launch(l.modelId, l.runtimeId, { threads, slots, context, batch, idle, layers })
         }
         restart.onclick = () => repeat(true)
         duplicate.onclick = () => repeat(false)
@@ -113,7 +118,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
         badge.hidden = !alive().length && !active && state.phase !== 'Failed'
         badge.textContent =
             alive().length > 1 || (!active && alive().length)
-                ? alive().length + ' deployments'
+                ? alive().length + (alive().length === 1 ? ' deployment' : ' deployments')
                 : 'Model · ' + state.phase
         $('deploymentLabel').title = [state.file, state.phase, state.detail].filter(Boolean).join(' · ')
         badge.title = [state.file, state.detail].filter(Boolean).join(' · ')
@@ -121,10 +126,11 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
             const elapsed =
                 active && state.started ? Math.max(0, Math.floor((Date.now() - state.started) / 1000)) + 's' : ''
             $('deploymentLabel').textContent = [
-                state.file ? state.file + ' · ' + state.id?.slice(0, 5) : '',
+                state.file ? state.id?.slice(0, 5) : '',
+                state.file && state.phase !== 'Failed' ? state.file.replace(/\.gguf$/i, '') : '',
                 state.phase,
                 elapsed,
-                state.phase === 'Ready'
+                state.phase === 'Ready' && (state.running || state.waiting)
                     ? (state.running ?? 0) + ' active · ' + (state.waiting ?? 0) + ' queued'
                     : '',
                 state.phase === 'Ready' || state.detail === state.phase + '.' ? '' : state.detail,
@@ -231,7 +237,12 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
     $('modelRefresh').onclick = () => void run('list')
     $('addModel').onclick = () => void run('add')
     function switchPane(next: string) {
-        if (busy && !['console', 'chat'].includes(next) && !['console', 'chat'].includes(pane)) return
+        if (
+            busy &&
+            !['console', 'chat', 'metrics'].includes(next) &&
+            !['console', 'chat', 'metrics'].includes(pane)
+        )
+            return
         pane = next
         draw()
         updateTree()
@@ -261,13 +272,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
             () => void run('runtime'),
             'chooseRuntime',
         )
-        panel.append(
-            el(
-                'p',
-                '',
-                'Select a trusted llama-server executable. Parande asks for approval before running checks. These checks do not start a deployment.',
-            ),
-        )
+        panel.append(el('p', '', 'Choose a trusted llama-server. Checks run with your approval.'))
         if (catalog?.platform === 'darwin')
             panel.append(actions(button('Find Homebrew llama-server', () => void run('homebrew'))))
         for (const other of catalog?.runtimes ?? []) {
@@ -331,17 +336,13 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
                     ['Context size', flag(r.info.context)],
                     ['Parallel requests', flag(r.info.parallel)],
                     ['Streaming', 'Checked per request'],
-                    ['Cancellation', 'Local disconnect · runtime cancellation unconfirmed'],
+                    ['Cancellation', 'Local disconnect · server status unknown'],
                     ['Token counts', live ? 'Available for startup check · optional in streams' : 'Unknown'],
                     ['Transport', live ? 'Authenticated private Unix socket' : 'HTTP options advertised'],
                 ]),
             )
             capabilities.append(
-                el(
-                    'p',
-                    '',
-                    'These are command-line capabilities. Request behavior and model compatibility require a running instance.',
-                ),
+                el('p', '', 'Advertised options come from the runtime. Start a model to verify compatibility.'),
             )
         }
         fingerprint(r)
@@ -450,8 +451,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
         }
         if (drafts.size >= 128 && !drafts.has(r.digest)) drafts.delete(drafts.keys().next().value!)
         drafts.set(r.digest, settings)
-        if (running())
-            box.append(el('p', '', 'Edits apply to the next launch. The console shows the running plan.'))
+        if (running()) box.append(el('p', '', 'Changes apply on the next launch.'))
         const labels = {
             context: 'Tokens per slot',
             slots: 'Parallel slots',
@@ -494,7 +494,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
                     p.total.toLocaleString() +
                     ' tokens total · ' +
                     p.slots +
-                    ' slots · ' +
+                    (p.slots === 1 ? ' slot · ' : ' slots · ') +
                     p.idle +
                     ' min idle'
                 note.textContent =
@@ -702,13 +702,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
     function library() {
         const list = section('Model files')
         if (!catalog?.models.length)
-            list.append(
-                el(
-                    'p',
-                    '',
-                    'Choose an existing GGUF file to inspect its architecture and tensors. Files stay in place. No runtime is required.',
-                ),
-            )
+            list.append(el('p', '', 'Open a GGUF file to inspect its architecture and tensors.'))
         for (const r of catalog?.models ?? []) {
             const b = button('', () => choose(r))
             b.className = 'catalogItem'
@@ -727,7 +721,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
                 '',
                 catalog?.runtime
                     ? catalog.runtime.file + ' · ' + stateText[catalog.runtime.state]
-                    : 'No runtime registered. You can add one independently of a model.',
+                    : 'No runtime registered.',
             ),
             actions(button('Runtime settings', () => switchPane('runtime'))),
         )
@@ -747,7 +741,8 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
     function draw() {
         refreshEstimate = () => {}
         const r = chosen()
-        const isConsole = pane === 'console' || pane === 'chat'
+        const isConsole = pane === 'console' || pane === 'chat' || pane === 'metrics'
+        metrics?.(pane === 'metrics' && !page.hidden, current.id)
         if (pane !== 'chat') chat?.closeOptions()
         $('chatPane').hidden = pane !== 'chat'
         $('consolePane').hidden = pane !== 'console'
@@ -791,6 +786,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
         else library()
     }
     function hide() {
+        metrics?.(false)
         chat?.closeOptions()
         consoleView?.detach()
         page.hidden = true
@@ -820,6 +816,7 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
             )
         },
         console() {
+            if (!running() && alive().length) report(alive().find((d) => d.phase === 'Ready') ?? alive()[0])
             switchPane('console')
             consoleView?.focus()
         },
@@ -841,6 +838,10 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
             $('modelTitle').textContent = $('modelTitle').title = $('modelSub').textContent = ''
         },
         focus() {
+            if (pane === 'metrics') {
+                $('inferenceMetrics').focus()
+                return
+            }
             if (pane === 'chat') {
                 chat?.focus()
                 return
@@ -873,29 +874,37 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
             })
             function group(name: string, count: number) {
                 const open = !folded.has(name)
-                const header = button((open ? '⌄  ' : '›  ') + name + ' · ' + count, () => {
+                const header = button('', () => {
                     if (open) folded.add(name)
                     else folded.delete(name)
                     updateTree()
                 })
-                header.className = 'row group'
+                header.className = 'row group modelGroup' + (open ? ' open' : '')
+                const arrow = icon('chev')
+                arrow.classList.add('chevron')
+                header.append(arrow, el('span', 'name', name), el('small', '', String(count)))
                 header.setAttribute('aria-expanded', String(open))
                 root.append(header)
                 return open
             }
-            if (group('Deployments', alive().length)) {
+            if (group('Deployments', fleet.size)) {
                 for (const d of [...fleet.values()].reverse()) {
                     const item = entry(
-                        d.id!.slice(0, 5) + ' · ' + (d.file || 'Local'),
-                        current.id === d.id,
+                        d.file?.replace(/\.gguf$/i, '') || 'Launch',
+                        current.id === d.id && ['console', 'metrics'].includes(pane),
                         'term',
                         () => {
-                            report(d)
-                            switchPane(pane === 'chat' ? 'chat' : 'console')
+                            report(fleet.get(d.id!) ?? d)
+                            message('')
+                            switchPane(pane === 'chat' || pane === 'metrics' ? pane : 'console')
                         },
                     )
-                    item.append(el('small', '', d.phase))
-                    item.title = d.file + ' · ' + d.id + ' · ' + d.detail
+                    item.dataset.phase = d.phase
+                    item.dataset.deployment = d.id!
+                    item.classList.toggle('attached', current.id === d.id && pane === 'chat')
+
+                    item.append(el('code', '', d.id!.slice(0, 5)), el('small', '', d.phase))
+                    item.title = [d.file, d.id, d.detail].filter(Boolean).join(' · ')
                 }
                 if (!fleet.size) entry('Run from overview', false, 'plus', () => switchPane('summary'))
             }
@@ -910,14 +919,14 @@ export function modelsView(updateTree: () => void, inspect: (pid: number) => voi
             if (group('Runtimes', catalog?.runtimes?.length ?? 0)) {
                 for (const rt of catalog?.runtimes ?? [])
                     entry(
-                        rt.info.version + ' · ' + rt.digest.slice(0, 8),
+                        'llama-server ' + rt.info.version,
                         pane === 'runtime' && catalog?.runtime?.id === rt.id,
                         'term',
                         () => {
                             if (catalog?.runtime?.id === rt.id) switchPane('runtime')
                             else void run('useRuntime', rt.id)
                         },
-                    )
+                    ).append(el('small', '', rt.digest.slice(0, 7)))
                 if (!catalog?.runtime) entry('Choose runtime', false, 'plus', () => switchPane('runtime'))
             }
             if (!group('Models', catalog?.models.length ?? 0)) return

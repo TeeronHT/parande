@@ -91,21 +91,28 @@ else
         // gaps in the timeline instead of queuing copies of the process list.
         let serial = 0,
             awaiting = 0
+        let tracking = false
         const sampling = new Sampling(
-            (sample) => {
-                if (!wc.isDestroyed()) {
+            (sample, started) => {
+                if (tracking) service.sample(sample, started)
+                if (observing && !awaiting && !wc.isDestroyed()) {
                     awaiting = ++serial
                     wc.send('machine:sample', sample, awaiting)
                 }
             },
             undefined,
-            () => !awaiting,
+            () => tracking || !awaiting,
         )
         ipcMain.on('machine:consumed', (event, id) => {
             if (trusted(event) && awaiting === id) awaiting = 0
         })
         let observing: Period | false = false
-        const updateSampling = () => sampling.subscribe(win.isVisible() && !win.isMinimized() ? observing : false)
+        const updateSampling = () =>
+            sampling.subscribe(
+                !wc.isDestroyed() && !win.isDestroyed() && win.isVisible() && !win.isMinimized()
+                    ? observing || (tracking ? 1000 : false)
+                    : false,
+            )
         const endSampling = () => {
             observing = false
             awaiting = 0
@@ -171,12 +178,20 @@ else
                 return result.response === 1
             },
             (state) => {
+                if (tracking !== service.tracking) {
+                    tracking = service.tracking
+                    updateSampling()
+                }
                 if (!wc.isDestroyed() && wc.getURL() === page) wc.send('deployment:state', state)
             },
+        )
+        handle('inferenceMetrics', (id) =>
+            typeof id === 'string' && id.length === 36 ? service.metrics(id) : null,
         )
         handle('inference', (command) => service.command(command))
         handle('deployment', async (action, id, input, runtime) => {
             if (action === 'start' && !quitting && !approved) return service.start(id, input, runtime)
+            if (action === 'restart' && !quitting && !approved) return service.restart(id)
             if (action === 'stop' && typeof id === 'string') await service.stop(id)
             return service.state
         })

@@ -20,7 +20,8 @@ process.env.PS1 = 'ready> '
 fs.writeFileSync(path.join(root, '.zshrc'), 'PROMPT="ready> "')
 const localModel = path.join(root, 'sample.gguf')
 const runtime = path.join(root, process.platform === 'win32' ? 'llama-server.exe' : 'llama-server')
-let reviews = 0
+let reviews = 0,
+    launches = 0
 dialog.showOpenDialog = async (_win, options) => ({
     canceled: false,
     filePaths: [
@@ -28,6 +29,7 @@ dialog.showOpenDialog = async (_win, options) => ({
     ],
 })
 dialog.showMessageBox = async (_win, options) => {
+    if (options.title === 'Local deployment' && ++launches > 1) return { response: 1 }
     if (options.title === 'Runtime approval' && ++reviews === 2) return { response: 1 }
     return { response: 0 }
 }
@@ -151,7 +153,7 @@ app.on('browser-window-created', (_, window) => {
             if (process.platform !== 'win32') {
                 fs.writeFileSync(
                     runtime,
-                    '#!/bin/sh\necho "version: 123 --model --host --port --ctx-size --parallel"\n',
+                    '#!/bin/sh\nif [ "$1" = "--model" ]; then exec /bin/sleep 10; fi\necho "version: 123 --model --host UNIX socket --port --api-key-file --offline --alias --no-slots --no-webui --ctx-size --parallel --threads --batch-size --cache-type-k --cache-type-v --gpu-layers --no-mmproj"\n',
                 )
                 await click('#chooseRuntime')
                 await wait('!!document.querySelector("#forgetRuntime")')
@@ -165,6 +167,36 @@ app.on('browser-window-created', (_, window) => {
                 await run('threads.value="1024";threads.dispatchEvent(new Event("input"))')
                 await click('#runModel')
                 await wait('document.querySelector("#deploymentLabel").textContent.includes("declined")')
+                // The private test worker waits in Loading. Stop it before the readiness probe.
+                await click('#runModel')
+                const loading = 'document.querySelector("#deploymentBar").dataset.phase==="Loading"'
+                const stopped = 'document.querySelector("#deploymentBar").dataset.phase==="Stopped"'
+                const current = 'document.querySelector("[data-deployment]").dataset.deployment'
+                await wait(loading)
+                const initial = await run(current)
+                await click('#stopDeployment')
+                await wait(stopped)
+                const rows = await run('document.querySelectorAll("[data-deployment]").length')
+                await click('#restartDeployment')
+                await wait(loading)
+                const restarted = await run(current)
+                assert.notEqual(restarted, initial)
+                assert.equal(await run('document.querySelectorAll("[data-deployment]").length'), rows)
+                assert.equal(await run('document.querySelectorAll("[data-phase=Failed]").length'), 0)
+                await click('#stopDeployment')
+                await wait(stopped)
+                assert.equal(launches, 3)
+                await click('[data-model-pane="metrics"]')
+                await wait(
+                    '!document.querySelector(".runToolbar button").hidden && document.querySelector(".runToolbar strong").textContent.includes("Stopped")',
+                )
+                await click('.runToolbar button')
+                await wait(
+                    'document.querySelector(".runToolbar strong").textContent.includes(' +
+                        JSON.stringify(initial.slice(0, 5)) +
+                        ')',
+                )
+                await click('[data-model-pane="summary"]')
             }
             await run('window.machineTicks=0;window.parande.onMachine(()=>window.machineTicks++)')
             await click('#machines')
@@ -243,6 +275,9 @@ app.on('browser-window-created', (_, window) => {
             const { Requests } = await import('../build/src/platform/desktop/completions.js')
             const { ipcMain } = require('electron')
             const { setTimeout: delay } = require('node:timers/promises')
+            const { RunTrace } = await import('../build/src/platform/desktop/traces.js')
+            const trace = new RunTrace('fixture')
+            trace.transition({ id: 'fixture', phase: 'Ready', pid: process.pid, detail: '' })
             const requests = new Requests(
                 'fixture',
                 1,
@@ -254,7 +289,11 @@ app.on('browser-window-created', (_, window) => {
                     return { inputTokens: 2, outputTokens: 3, finish: 'stop' }
                 },
                 () => {},
+                120000,
+                (m) => trace.record(m),
             )
+            ipcMain.removeHandler('inferenceMetrics')
+            ipcMain.handle('inferenceMetrics', (_, id) => (id === 'fixture' ? trace.snapshot() : null))
             ipcMain.removeHandler('inference')
             ipcMain.handle('inference', (_, c) => requests.command(c))
             window.webContents.send('deployment:state', {
@@ -331,6 +370,20 @@ app.on('browser-window-created', (_, window) => {
             await click('#chatSave')
             assert.equal(await run('Object.keys(localStorage).some(k=>k.startsWith("parande.chat."))'), false)
             await run('window.confirm=window.originalConfirm;void 0')
+            await click('[data-model-pane="metrics"]')
+            await wait('!!document.querySelector("button.runRow")')
+            await click('button.runRow')
+            await wait('!!document.querySelector(".runDetail")')
+            assert.equal(
+                await run('document.getElementById("inferenceMetrics").textContent.includes("private test")'),
+                false,
+            )
+            await click('.runToolbar button:nth-of-type(3)')
+            assert.equal(
+                await run('document.querySelector(".runToolbar button:nth-of-type(3)").textContent'),
+                'Resume',
+            )
+            await click('[data-model-pane="chat"]')
             await click('#chatDuplicate')
             assert.equal(await run('document.querySelectorAll("#chatLog article").length'), 1)
             await click('#chatNew')

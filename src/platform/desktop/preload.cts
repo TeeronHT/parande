@@ -9,6 +9,7 @@ ipcRenderer.on('machine:sample', (_, sample, serial) => {
     }
 })
 const api: Bridge = {
+    inferenceMetrics: (id) => ipcRenderer.invoke('inferenceMetrics', id),
     inference: (command) => ipcRenderer.invoke('inference', command),
     deployment: (action, id, input, runtimeId) => ipcRenderer.invoke('deployment', action, id, input, runtimeId),
     onDeployment: (fn) => {
